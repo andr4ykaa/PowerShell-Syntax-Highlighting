@@ -27,6 +27,7 @@ try {
         Set-PSReadLineKeyHandler -Key DownArrow -Function HistorySearchForward
         Set-PSReadLineKeyHandler -Chord Ctrl+r -Function ReverseSearchHistory
         $global:PshlCacheState = New-PshlCacheState -Settings $global:PshlSettings -AsyncDiscovery
+        $null = Register-EngineEvent -SourceIdentifier PowerShell.Exiting -MessageData $global:PshlCacheState -Action { try { Stop-PshlDiscoveryWorker -State $event.MessageData -Wait } catch {} }
         function global:Update-SemanticCommandCache {
             Update-PshlCache -State $global:PshlCacheState -Force
         }
@@ -36,7 +37,7 @@ try {
         function global:prompt {
             $ok = $?
             # Cheap gate before entering discovery or constructing a new snapshot.
-            if ([datetime]::UtcNow -ge $global:PshlCacheState.NextCheckUtc -or ($global:PshlCacheState.Worker -and $global:PshlCacheState.Worker.Handle.IsCompleted)) {
+            if ([datetime]::UtcNow -ge $global:PshlCacheState.NextCheckUtc -or (Test-PshlWorkerDue -State $global:PshlCacheState)) {
                 $null = Update-PshlCache -State $global:PshlCacheState
             } else { $global:PshlCacheState.FastSkips++ }
             $p = $PWD.Path

@@ -6,12 +6,110 @@ using System.Text.RegularExpressions;
 
 namespace Microsoft.PowerShell
 {
+    // Process lifetime guard; never called by the renderer. The callback runs on
+    // a CLR timer thread, so an idle PowerShell prompt cannot postpone the deadline.
+    public sealed class PshlDiscoveryProcessGuard : IDisposable
+    {
+        private readonly System.Diagnostics.Process _process;
+        private readonly System.Threading.Timer _timer;
+        private volatile bool _disposed;
+        private volatile bool _timeoutTriggered;
+        public bool TimeoutTriggered { get { return _timeoutTriggered; } }
+        public PshlDiscoveryProcessGuard(System.Diagnostics.Process process, int timeoutMilliseconds)
+        {
+            if (process == null) throw new ArgumentNullException(nameof(process));
+            if (timeoutMilliseconds <= 0) throw new ArgumentOutOfRangeException(nameof(timeoutMilliseconds));
+            _process = process;
+            _timer = new System.Threading.Timer(OnTimeout, null, timeoutMilliseconds, System.Threading.Timeout.Infinite);
+        }
+        private void OnTimeout(object ignored)
+        {
+            if (_disposed) return;
+            try
+            {
+                if (_process.HasExited) return;
+                _timeoutTriggered = true;
+                _process.Kill();
+            }
+            // Never propagate an exception out of a timer callback. The owner
+            // observes the deadline and retries termination if necessary.
+            catch (Exception) { }
+        }
+        public void Dispose()
+        {
+            _disposed = true;
+            _timer.Dispose();
+        }
+    }
+
+    // Catalog IPC only; not used by the renderer. BinaryReader is supported on .NET Framework and .NET.
+    public sealed class PshlDiscoveryEntry
+    {
+        public string Name { get; private set; }
+        public string ModuleName { get; private set; }
+        internal PshlDiscoveryEntry(string name, string moduleName) { Name = name; ModuleName = moduleName; }
+    }
+    public sealed class PshlDiscoveryResult
+    {
+        public double ElapsedMs { get; private set; }
+        public double NativeMs { get; private set; }
+        public double ModuleMs { get; private set; }
+        public PshlDiscoveryEntry[] Entries { get; private set; }
+        private static double ReadTime(BinaryReader reader)
+        {
+            double value = reader.ReadDouble();
+            if (double.IsNaN(value) || double.IsInfinity(value) || value < 0) throw new InvalidDataException("Invalid discovery timing.");
+            return value;
+        }
+        public static PshlDiscoveryResult Read(string path)
+        {
+            using (var stream = File.OpenRead(path))
+            using (var reader = new BinaryReader(stream, new System.Text.UTF8Encoding(false, true)))
+            {
+                if (reader.ReadInt32() != 0x4C485350 || reader.ReadInt32() != 1)
+                    throw new InvalidDataException("Invalid discovery protocol header.");
+                var result = new PshlDiscoveryResult { ElapsedMs = ReadTime(reader), NativeMs = ReadTime(reader), ModuleMs = ReadTime(reader) };
+                int count = reader.ReadInt32();
+                // Each string uses at least one byte for its length. Reject impossible counts before allocating.
+                if (count < 0 || count > (stream.Length - stream.Position) / 2)
+                    throw new InvalidDataException("Invalid discovery entry count.");
+                var entries = new PshlDiscoveryEntry[count];
+                for (int i = 0; i < count; i++)
+                {
+                    string name = reader.ReadString();
+                    string module = reader.ReadString();
+                    if (string.IsNullOrEmpty(name)) throw new InvalidDataException("Empty discovery name.");
+                    entries[i] = new PshlDiscoveryEntry(name, module);
+                }
+                if (stream.Position != stream.Length) throw new InvalidDataException("Trailing discovery data.");
+                result.Entries = entries;
+                return result;
+            }
+        }
+    }
+
     public partial class PSConsoleReadLine
     {
-        private static volatile HashSet<string> _semanticSnapshotV2;
+        private sealed class CommandSnapshot
+        {
+            public readonly HashSet<string> Names;
+            public readonly bool Complete;
+            public CommandSnapshot(HashSet<string> names, bool complete) { Names = names; Complete = complete; }
+        }
+        private static volatile CommandSnapshot _semanticSnapshotV2;
         private static readonly Regex SemanticNameV2 = new Regex(@"^[\p{L}\p{N}_][\p{L}\p{N}_.-]*$", RegexOptions.CultureInvariant);
 
         public static int SetSemanticCommandNames(string[] names)
+        {
+            return SetSemanticNamesCore(names, true);
+        }
+
+        public static int SetSemanticPartialCommandNames(string[] names)
+        {
+            return SetSemanticNamesCore(names, false);
+        }
+
+        private static int SetSemanticNamesCore(string[] names, bool complete)
         {
             var snapshot = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var extensions = new HashSet<string>((Environment.GetEnvironmentVariable("PATHEXT") ?? ".COM;.EXE;.BAT;.CMD").Split(';'), StringComparer.OrdinalIgnoreCase);
@@ -24,27 +122,30 @@ namespace Microsoft.PowerShell
                     if (extensions.Contains(Path.GetExtension(name))) snapshot.Add(Path.GetFileNameWithoutExtension(name));
                 }
             }
-            _semanticSnapshotV2 = snapshot;
+            _semanticSnapshotV2 = new CommandSnapshot(snapshot, complete);
             return snapshot.Count;
         }
 
         public static int SemanticCommandCount()
         {
             var snapshot = _semanticSnapshotV2;
-            return snapshot == null ? 0 : snapshot.Count;
+            return snapshot == null ? 0 : snapshot.Names.Count;
         }
 
         public static bool IsSemanticCommandKnown(string name)
         {
             var snapshot = _semanticSnapshotV2;
-            return snapshot != null && snapshot.Contains(name);
+            return snapshot != null && snapshot.Names.Contains(name);
         }
 
-        private static bool IsUnknownSnapshotCommand(Token token)
+        private string GetSemanticCommandColor(Token token)
         {
             var snapshot = _semanticSnapshotV2;
             string name = token == null ? null : token.Text;
-            return snapshot != null && snapshot.Count > 0 && !string.IsNullOrEmpty(name) && SemanticNameV2.IsMatch(name) && !snapshot.Contains(name);
+            if (snapshot == null || string.IsNullOrEmpty(name) || !SemanticNameV2.IsMatch(name)) return _options._commandColor;
+            if (snapshot.Names.Contains(name)) return _options._commandColor;
+            if (!snapshot.Complete) return _options._defaultTokenColor;
+            return snapshot.Names.Count > 0 ? _options._errorColor : _options._commandColor;
         }
         // Metadata and prefix matches are built off the render path.
         private enum ParameterVerdict { Valid, Unknown, Ambiguous }
