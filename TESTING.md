@@ -14,7 +14,7 @@ $root=Join-Path $env:TEMP ('pshl-v05-'+[guid]::NewGuid().ToString('N')); pwsh -N
 powershell.exe -NoProfile -NonInteractive -File .\tests\Test-Semantic.ps1 -Root $root; if ($LASTEXITCODE -eq 0) { pwsh -NoProfile -NonInteractive -File .\tests\Test-Semantic.ps1 -Root $root }
 ```
 
-Expected: 46 checks per edition (19 previous and 27 new). These cover the cache, actual parser tokens, module version and the actual GetTokenColor method, but not terminal pixels or the full upstream test suite.
+V0.5.1 passed 45 checks per edition. V0.5.2 adds regression checks for ambiguity, aliases and metadata discovery. These cover the cache, actual parser tokens, module version and the actual GetTokenColor method, but not terminal pixels or the full upstream test suite.
 
 ## Interactive smoke tests
 
@@ -66,4 +66,11 @@ Expected: seven checks per edition, covering checksum rejection, package layout,
 
 ## V0.5 parameter and settings acceptance
 
-In both isolated shells type these examples without executing them: `Get-Process -Name`, `Get-Process -Na`, `Get-Process -NoSuchParameter`, `Get-Process | Select-Object -NoSuchProperty`, `git -NoSuchParameter`. Unknown parameters of the supported cmdlets should be red, valid/prefix/native parameters should retain normal parameter color. Use Ctrl+C to clear the line. Check `[Microsoft.PowerShell.PSConsoleReadLine]::SemanticParameterCommandCount()` is nonzero. Use `Update-SemanticCommandCache` after redefining a command. Test an edited config file and restart, then restore the original config. Verify the installed helper script is present. The static metadata tests use a small allowlist and do not claim a full PowerShell binder or exhaustive rendering coverage.
+In both isolated shells type these examples without executing them: `Get-Process -Name`, `Get-Process -Na`, `Get-Process -NoSuchParameter`, `Get-Process | Select-Object -NoSuchProperty`, `git -NoSuchParameter`. Unknown parameters of the supported cmdlets should be red, valid/prefix/native parameters should retain normal parameter color. Use Ctrl+C to clear the line. Check `[Microsoft.PowerShell.PSConsoleReadLine]::SemanticParameterCommandCount()` is nonzero. Use `Update-SemanticCommandCache` after redefining a command. Test an edited config file and restart, then restore the original config. Verify the installed helper script is present. The metadata tests cover eligible imported built-in cmdlets and alias chains; they do not claim a full PowerShell binder or exhaustive rendering coverage.
+
+
+## V0.5.2 metadata and benchmark acceptance
+
+Type `gps -Name`, `gps -NoSuchParameter`, `Get-Service -Name`, `Get-Process -In`, and `git -NoSuchParameter` without executing them. Verify exact names, aliases, ambiguous prefixes and neutral native flags. `Get-Content` and provider-sensitive aliases remain neutral when dynamic metadata is unsupported. Check the coverage count before and after importing a standard module. Test a shadowed alias or cmdlet and refresh the cache.
+
+Run `pwsh -NoProfile -NonInteractive -File .\tests\Measure-Semantic.ps1 -Root $root` and repeat in Windows PowerShell 5.1. The benchmark reports metadata collection, snapshot construction, and AST classification (including reflection overhead, excluding parsing and console rendering). Values are observations, not hard CI latency gates.

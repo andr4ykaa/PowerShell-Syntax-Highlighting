@@ -23,7 +23,7 @@ $parsePattern = '(?m)(^\s*_ast = Parser\.ParseInput\(text, out _tokens, out _par
 $colorPattern = '(?m)(^\s*case TokenKind\.Parameter:)(\s*case TokenKind\.Generic[^\r\n]+:)'
 if ([regex]::Matches($code,$parsePattern).Count -ne 1 -or [regex]::Matches($code,$colorPattern).Count -ne 1) { throw 'Unexpected upstream parameter hook' }
 $code = [regex]::Replace($code,$parsePattern,'${1}' + "`n            UpdateSemanticParameterOffsets(_ast);")
-$code = [regex]::Replace($code,$colorPattern,'${1}' + "`n                return IsUnknownSnapshotParameter(token) ? _options._errorColor : _options._parameterColor;" + '${2}')
+$code = [regex]::Replace($code,$colorPattern,'${1}' + "`n                return GetSemanticParameterColor(token);" + '${2}')
 [IO.File]::WriteAllText($render,$code,[Text.UTF8Encoding]::new($false))
 Copy-Item (Join-Path $PSScriptRoot 'src\SemanticSnapshotV2.cs') (Join-Path $source 'PSReadLine\SemanticSnapshotV2.cs')
 Import-Module InvokeBuild -ErrorAction Stop

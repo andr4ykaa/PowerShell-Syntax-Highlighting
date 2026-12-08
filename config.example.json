@@ -4,5 +4,6 @@
   "parameterColor": "Cyan",
   "inlinePredictionColor": "DarkGray",
   "refreshSeconds": 15,
-  "validateParameters": true
+  "validateParameters": true,
+  "ambiguousParameterColor": "Yellow"
 }
