@@ -15,13 +15,16 @@ jobs:
         with:
           dotnet-version: '8.0.x'
       - name: Install build dependency
-        shell: powershell
+        shell: pwsh
         run: Install-Module InvokeBuild -Scope CurrentUser -Force -ErrorAction Stop
       - name: Build patched PSReadLine
-        shell: powershell
+        shell: pwsh
         run: .\Build.ps1 -Root "$env:RUNNER_TEMP\pshl-ci"
-      - name: Run semantic checks
+      - name: Run semantic checks (Windows PowerShell 5.1)
         shell: powershell
+        run: .\tests\Test-Semantic.ps1 -Root "$env:RUNNER_TEMP\pshl-ci"
+      - name: Run semantic checks (PowerShell 7)
+        shell: pwsh
         run: .\tests\Test-Semantic.ps1 -Root "$env:RUNNER_TEMP\pshl-ci"
       - name: Package tested module
         shell: powershell
@@ -34,6 +37,6 @@ jobs:
           "$hash  PSReadLine.zip" | Set-Content "$out\SHA256SUMS.txt" -Encoding ASCII
       - uses: actions/upload-artifact@v4
         with:
-          name: psreadline-semantic-net462
+          name: psreadline-semantic-universal
           path: ${{ runner.temp }}/pshl-artifact/*
           if-no-files-found: error

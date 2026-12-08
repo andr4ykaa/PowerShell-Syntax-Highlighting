@@ -1,9 +1,38 @@
-# Acceptance checks
+# V0.4 migration acceptance checks
 
-Run in a fresh isolated Windows PowerShell 5.1 session. Clear each input with Ctrl+C unless otherwise indicated.
+V0.4 is a development candidate, not a verified release. The v0.3 alpha remains the fallback.
+
+## Build and regression tests (Windows)
+
+Install PowerShell 7.2+ (a supported PowerShell 7 release is recommended), Git, .NET 8 SDK and InvokeBuild in PowerShell 7. Build in a fresh root. Both test processes must exit 0.
+
+```powershell
+$root=Join-Path $env:TEMP ('pshl-v04-'+[guid]::NewGuid().ToString('N')); pwsh -NoProfile -File .\Build.ps1 -Root $root
+```
+
+```powershell
+powershell.exe -NoProfile -NonInteractive -File .\tests\Test-Semantic.ps1 -Root $root; if ($LASTEXITCODE -eq 0) { pwsh -NoProfile -NonInteractive -File .\tests\Test-Semantic.ps1 -Root $root }
+```
+
+Expected: 19 checks per edition. These cover the cache, actual parser tokens, module version and the actual GetTokenColor method, but not terminal pixels or the full upstream test suite.
+
+## Interactive smoke tests
+
+Open both shells independently (exit each before starting the next):
+
+```powershell
+powershell.exe -NoProfile -File (Join-Path $root 'Start.ps1')
+```
+
+```powershell
+pwsh -NoProfile -File (Join-Path $root 'Start.ps1')
+```
 
 | Test | Expected |
 | --- | --- |
+| `$PSVersionTable.PSVersion` | Correct shell edition/version |
+| `(Get-Module PSReadLine).Version` | 2.4.5 |
+| `[Microsoft.PowerShell.PSConsoleReadLine].Assembly.Location` | Patched build directory |
 | `whoami`, `Get-Process`, `ls` | Green |
 | `whoamiaaaaa`, `zznotacommand918273` | Red before Enter |
 | `Get-Process \| Select-Object` | Both command tokens green |
@@ -13,16 +42,6 @@ Run in a fresh isolated Windows PowerShell 5.1 session. Clear each input with Ct
 | Tab, Ctrl+R, history predictions | Remain functional |
 | Quoted, relative and module-qualified commands | No semantic verdict required |
 | New terminal tab | No debug banner |
-| Rapid typing | No noticeable typing stalls; measure refresh latency separately |
+| Rapid typing | No noticeable typing stalls |
 
-Only basic command recognition and live invalid-name highlighting were verified in the original v0.2 session. Other checks and fresh build need to be run before a release is marked stable.
-
-## Automated checks (development)
-
-Use a new isolated build root; the existing installation is not touched.
-
-```powershell
-$root=Join-Path $env:TEMP ('pshl-test-'+[guid]::NewGuid().ToString('N')); & .\Build.ps1 -Root $root; if ($?) { powershell.exe -NoProfile -NonInteractive -File .\tests\Test-Semantic.ps1 -Root $root }
-```
-
-The test script exits nonzero on failure. CI runs the same checks. This covers the actual predicate called by the renderer, not terminal pixels or the full upstream test suite.
+No profile or installed system module should be modified. Do not tag V0.4 until both editions pass CI and manual checks.

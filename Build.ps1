@@ -1,13 +1,14 @@
 [CmdletBinding()]
-param([string]$Root = (Join-Path $env:LOCALAPPDATA 'PSReadLine-Semantic-Public'))
+param([string]$Root = (Join-Path $env:LOCALAPPDATA 'PSReadLine-Semantic-V04'))
 $ErrorActionPreference = 'Stop'
-if ($PSVersionTable.PSEdition -ne 'Desktop') { throw 'Run this build using Windows PowerShell 5.1.' }
+if ($PSVersionTable.PSEdition -ne 'Core' -or $PSVersionTable.PSVersion -lt [version]'7.2' -or [Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) { throw 'Build on Windows using PowerShell 7.2 or newer (pwsh). The resulting module supports both editions.' }
 $null = Get-Command git.exe, dotnet.exe -ErrorAction Stop
 if (-not (Get-Module -ListAvailable InvokeBuild)) { throw 'Install InvokeBuild first: Install-Module InvokeBuild -Scope CurrentUser' }
-$revision = 'd2e770f93b7a53d8660a6402eb29d1ae1c35e767'
+$revision = '98d5610f7210924b79f553d982e10a9bd64dd52f'
+$Root = [IO.Path]::GetFullPath($Root)
 $source = Join-Path $Root ('src-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $Root -Force | Out-Null
-& git clone --depth 1 --branch v2.3.6 https://github.com/PowerShell/PSReadLine.git $source
+& git clone --depth 1 --branch v2.4.5 https://github.com/PowerShell/PSReadLine.git $source
 if ($LASTEXITCODE -ne 0) { throw 'git clone failed' }
 $head = & git -C $source rev-parse HEAD
 if ($LASTEXITCODE -ne 0 -or $head -ne $revision) { throw 'Unexpected upstream commit' }
@@ -19,9 +20,11 @@ if ([regex]::Matches($code,$pattern).Count -ne 1) { throw 'Unexpected Render.cs 
 Copy-Item (Join-Path $PSScriptRoot 'src\SemanticSnapshotV2.cs') (Join-Path $source 'PSReadLine\SemanticSnapshotV2.cs')
 Import-Module InvokeBuild -ErrorAction Stop
 Push-Location $source
-try { Invoke-Build LayoutModule (Join-Path $source 'PSReadLine.build.ps1') -Configuration Release -Framework net462 } finally { Pop-Location }
+try { Invoke-Build LayoutModule (Join-Path $source 'PSReadLine.build.ps1') -Configuration Release } finally { Pop-Location }
 $built = Join-Path $source 'bin\Release\PSReadLine'
-if (!(Test-Path (Join-Path $built 'Microsoft.PowerShell.PSReadLine2.dll'))) { throw 'Build did not produce the expected DLL' }
+foreach ($file in @('PSReadLine.psd1','PSReadLine.psm1','Microsoft.PowerShell.PSReadLine.dll','Microsoft.PowerShell.Pager.dll','netstd\Microsoft.PowerShell.PSReadLine.Polyfiller.dll','net6plus\Microsoft.PowerShell.PSReadLine.Polyfiller.dll','License.txt')) {
+    if (!(Test-Path -LiteralPath (Join-Path $built $file) -PathType Leaf)) { throw "Build output missing: $file" }
+}
 $stage = Join-Path $Root ('build-' + [guid]::NewGuid().ToString('N'))
 $modules = Join-Path $stage 'modules'
 New-Item -ItemType Directory -Path $modules -Force | Out-Null
