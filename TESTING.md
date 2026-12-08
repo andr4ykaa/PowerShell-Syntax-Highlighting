@@ -44,4 +44,22 @@ pwsh -NoProfile -File (Join-Path $root 'Start.ps1')
 | New terminal tab | No debug banner |
 | Rapid typing | No noticeable typing stalls |
 
-No profile or installed system module should be modified. Do not tag V0.4 until both editions pass CI and manual checks.
+No profile or installed system module should be modified. Do not tag V0.4 until both editions pass CI and manual checks. Core interactive launch requires 7.3+.
+
+## Installer acceptance (v0.4 package format)
+
+Use the already verified fresh build root and a new package directory.
+
+```powershell
+$out=Join-Path $env:TEMP ('pshl-package-'+[guid]::NewGuid().ToString('N')); & .\scripts\New-Package.ps1 -BuildRoot $root -Output $out
+```
+
+```powershell
+powershell.exe -NoProfile -NonInteractive -File .\tests\Test-Installer.ps1 -Package $out
+```
+
+```powershell
+pwsh.exe -NoProfile -NonInteractive -File .\tests\Test-Installer.ps1 -Package $out
+```
+
+Expected: six checks per edition, covering checksum rejection, package layout, existing installation protection, WhatIf and uninstall. Then manually launch the installed package in each edition and verify colors, Tab, Ctrl+R and history; the tests do not simulate terminal interaction.
