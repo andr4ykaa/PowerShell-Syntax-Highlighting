@@ -21,6 +21,10 @@ try {
         $global:SemanticRefreshAt = [datetime]::MinValue
         function global:Update-SemanticCommandCache {
             $names = [string[]]@(Get-Command -Name '*' -CommandType All -ErrorAction SilentlyContinue | ForEach-Object Name)
+            if ($names.Count -eq 0) {
+                $global:SemanticRefreshAt = [datetime]::UtcNow.AddSeconds(15)
+                return [Microsoft.PowerShell.PSConsoleReadLine]::SemanticCommandCount()
+            }
             $count = [Microsoft.PowerShell.PSConsoleReadLine]::SetSemanticCommandNames($names)
             $global:SemanticRefreshAt = [datetime]::UtcNow.AddSeconds(15)
             return $count

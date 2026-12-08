@@ -1,6 +1,8 @@
 # PowerShell Syntax Highlighting
 
-**Status: v0.2.0-alpha (experimental).**
+[![Build and tests](https://github.com/andr4ykaa/PowerShell-Syntax-Highlighting/actions/workflows/ci.yml/badge.svg)](https://github.com/andr4ykaa/PowerShell-Syntax-Highlighting/actions/workflows/ci.yml) [![VirusTotal](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fandr4ykaa%2FPowerShell-Syntax-Highlighting%2Fbadges%2Fvirustotal.json)](https://github.com/andr4ykaa/PowerShell-Syntax-Highlighting/blob/badges/virustotal.md) [![PowerShell](https://img.shields.io/badge/PowerShell-5.1-5391FE?logo=powershell&logoColor=white)](https://learn.microsoft.com/powershell/) [![License](https://img.shields.io/badge/License-BSD--2--Clause-blue)](LICENSE) [![Release](https://img.shields.io/github/v/release/andr4ykaa/PowerShell-Syntax-Highlighting?include_prereleases)](https://github.com/andr4ykaa/PowerShell-Syntax-Highlighting/releases)
+
+**Latest release: v0.2.0-alpha. Development branch: v0.3 (experimental).**
 
 Zsh-style command validation for Windows PowerShell. A small source patch for PSReadLine that highlights unknown command names in red while you type, before pressing Enter.
 
@@ -68,7 +70,13 @@ The launcher discovers command names using `Get-Command` outside the renderer an
 
 This is an experimental patch, not a complete PowerShell command resolver: quoted, path-qualified, module-qualified and dynamic command expressions are not semantically validated. Recently installed programs and newly defined functions can be missed until refresh. The snapshot can also include commands that are not runnable in the current context. PowerShell 7 is not supported by this build. The isolated launcher does not load the user's profile. Upstream tests are not claimed to pass.
 
-The original v0.2 implementation was built and manually verified on Windows PowerShell 5.1; the standalone packaging in this repository has not yet been tested end-to-end. See [TESTING.md](TESTING.md) for acceptance checks.
+The original v0.2 implementation was built and manually verified on Windows PowerShell 5.1; the standalone package also built successfully on Windows with an existing NuGet cache. Automated and full interactive acceptance results are still pending. See [TESTING.md](TESTING.md) for acceptance checks.
+
+## Automated checks and security
+
+The Windows CI workflow builds the patched module from the pinned upstream revision and checks command-cache behavior and parser-token classification in a separate non-interactive process. It does not replace manual console rendering checks. See [TESTING.md](TESTING.md).
+
+VirusTotal: the dynamic badge tracks the latest published release (including prereleases) and the exact PSReadLine.zip SHA-256. GitHub Actions refreshes the latest available report every six hours and on release publication. Unknown hashes must be submitted manually. Click the badge for the release, hash and report link. Detection counts are not a safety certification.
 
 ## Upstream and license
 
