@@ -60,6 +60,64 @@ try {
     Test-Token 'new-function' 'new-function' $false
     $null=$type::SetSemanticCommandNames([string[]]@())
     Test-Token 'unknown' 'unknown' $false
+    # Parameter regression tests exercise the real parser and real color method.
+    $offsets = $type.GetMethod('UpdateSemanticParameterOffsets', [Reflection.BindingFlags]'NonPublic,Instance')
+    if (!$offsets) { throw 'Parameter AST hook missing' }
+    $parameterColor = $options.ParameterColor
+    if ($parameterColor -eq $errorColor) { throw 'Parameter and error colors must differ' }
+    function Test-ParameterColor([string]$inputText, [string]$name, [string]$expected) {
+        $tokens=$null; $errors=$null
+        $ast=[System.Management.Automation.Language.Parser]::ParseInput($inputText,[ref]$tokens,[ref]$errors)
+        $null=$offsets.Invoke($instance, [object[]]@($ast.PSObject.BaseObject))
+        $token=@($tokens | Where-Object { $_.Text -eq $name -and $_.Kind -eq [System.Management.Automation.Language.TokenKind]::Parameter })
+        if ($token.Count -ne 1) { throw "Expected one parameter token: $name in $inputText" }
+        Assert-Equal ($renderer.Invoke($instance, [object[]]@($token[0].PSObject.BaseObject))) $expected "parameter color: $inputText / $name"
+    }
+    $null=$type::SetSemanticParameterNames([string[]]@('Get-Process|Name','Get-Process|Id','Get-Process|ProcessName','Get-Process|Verbose','Select-Object|Property','invalid row'))
+    Assert-Equal ($type::SemanticParameterCommandCount()) 2 'parameter metadata command count'
+    Test-ParameterColor 'Get-Process -Name explorer' '-Name' $parameterColor
+    Test-ParameterColor 'Get-Process -NAME explorer' '-NAME' $parameterColor
+    Test-ParameterColor 'Get-Process -Na explorer' '-Na' $parameterColor
+    Test-ParameterColor 'Get-Process -ProcessName explorer' '-ProcessName' $parameterColor
+    Test-ParameterColor 'Get-Process -Verbose' '-Verbose' $parameterColor
+    Test-ParameterColor 'Get-Process -NoSuchParameter' '-NoSuchParameter' $errorColor
+    Test-ParameterColor 'Get-Process | Select-Object -NoSuchProperty' '-NoSuchProperty' $errorColor
+    Test-ParameterColor 'Get-Process -Property' '-Property' $errorColor
+    Test-ParameterColor 'git -NoSuchParameter' '-NoSuchParameter' $parameterColor
+    Test-ParameterColor 'Get-Content -NoSuchParameter' '-NoSuchParameter' $parameterColor
+    Test-ParameterColor 'gps -NoSuchParameter' '-NoSuchParameter' $parameterColor
+    Test-ParameterColor "& 'Get-Process' -NoSuchParameter" '-NoSuchParameter' $parameterColor
+    Test-ParameterColor 'Get-Process @args -NoSuchParameter' '-NoSuchParameter' $parameterColor
+    Test-ParameterColor 'Get-Process; Get-Process -NoSuchParameter' '-NoSuchParameter' $parameterColor
+    $null=$type::SetSemanticParameterNames([string[]]@())
+    Test-ParameterColor 'Get-Process -NoSuchParameter' '-NoSuchParameter' $parameterColor
+    . (Join-Path (Split-Path $manifest -Parent) 'SemanticSettings.ps1')
+    # Exercise metadata collection against the real installed built-in cmdlet.
+    $null=Microsoft.PowerShell.Management\Get-Process -Id $PID
+    $specs=[string[]]@(Get-PshlStaticParameterSpecs)
+    Assert-Equal ($specs -contains 'Get-Process|Name') $true 'real cmdlet parameter discovery'
+    $null=$type::SetSemanticParameterNames($specs)
+    Test-ParameterColor 'Get-Process -NoSuchParameter' '-NoSuchParameter' $errorColor
+    function global:Get-Process { param([switch]$NoSuchParameter) }
+    try {
+        $specs=[string[]]@(Get-PshlStaticParameterSpecs)
+        Assert-Equal ($specs -contains 'Get-Process|Name') $false 'shadowed command excluded'
+    } finally { Remove-Item Function:\Get-Process -ErrorAction SilentlyContinue }
+    $configPath=Join-Path ([IO.Path]::GetTempPath()) ('pshl-config-test-' + [guid]::NewGuid().ToString('N') + '.json')
+    try {
+        $settings=Read-PshlSettings -Path $configPath
+        Assert-Equal $settings.commandColor 'Green' 'default color'
+        Assert-Equal $settings.validateParameters $true 'default validation enabled'
+        '{"commandColor":"Yellow","refreshSeconds":30,"validateParameters":false}' | Set-Content -LiteralPath $configPath -Encoding ASCII
+        $settings=Read-PshlSettings -Path $configPath
+        Assert-Equal $settings.commandColor 'Yellow' 'custom command color'
+        Assert-Equal $settings.refreshSeconds 30 'custom refresh interval'
+        Assert-Equal $settings.validateParameters $false 'validation disabled by configuration'
+        Assert-Equal $settings.errorColor 'Red' 'partial configuration inherits defaults'
+        '{"commandColor":"not-a-color","refreshSeconds":0}' | Set-Content -LiteralPath $configPath -Encoding ASCII
+        $settings=Read-PshlSettings -Path $configPath
+        Assert-Equal $settings.refreshSeconds 15 'invalid settings fall back to defaults'
+    } finally { Remove-Item -LiteralPath $configPath -Force -ErrorAction SilentlyContinue }
     Write-Host "$script:passed checks passed"
     exit 0
 } catch { Write-Error -ErrorAction Continue $_; exit 1 }

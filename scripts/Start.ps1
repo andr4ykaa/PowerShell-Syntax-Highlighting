@@ -15,10 +15,12 @@ try {
         $manifest = Join-Path $env:PSRL_SEMANTIC_MODULE_ROOT 'PSReadLine\PSReadLine.psd1'
         Import-Module $manifest -ErrorAction Stop
         $type = [Microsoft.PowerShell.PSConsoleReadLine]
-        if (!$type.GetMethod('SetSemanticCommandNames') -or ![string]::Equals($type.Assembly.Location, (Join-Path $env:PSRL_SEMANTIC_MODULE_ROOT 'PSReadLine\Microsoft.PowerShell.PSReadLine.dll'), [StringComparison]::OrdinalIgnoreCase)) { throw ('Wrong assembly: ' + $type.Assembly.Location) }
+        if (!$type.GetMethod('SetSemanticCommandNames') -or !$type.GetMethod('SetSemanticParameterNames') -or ![string]::Equals($type.Assembly.Location, (Join-Path $env:PSRL_SEMANTIC_MODULE_ROOT 'PSReadLine\Microsoft.PowerShell.PSReadLine.dll'), [StringComparison]::OrdinalIgnoreCase)) { throw ('Wrong assembly: ' + $type.Assembly.Location) }
+        . (Join-Path $env:PSRL_SEMANTIC_MODULE_ROOT 'PSReadLine\SemanticSettings.ps1')
         $env:PSModulePath += ';' + $env:PSRL_SEMANTIC_ORIGINAL_PATH + ';' + (Join-Path $PSHOME 'Modules')
         Remove-Item Env:PSRL_SEMANTIC_ORIGINAL_PATH,Env:PSRL_SEMANTIC_MODULE_ROOT -ErrorAction SilentlyContinue
-        Set-PSReadLineOption -Colors @{Command='Green';Error='Red';InlinePrediction='DarkGray'} -PredictionSource History -PredictionViewStyle InlineView -MaximumHistoryCount 100000 -HistoryNoDuplicates -HistorySaveStyle SaveIncrementally
+        $global:PshlSettings = Read-PshlSettings
+        Set-PSReadLineOption -Colors @{Command=$global:PshlSettings.commandColor;Error=$global:PshlSettings.errorColor;Parameter=$global:PshlSettings.parameterColor;InlinePrediction=$global:PshlSettings.inlinePredictionColor} -PredictionSource History -PredictionViewStyle InlineView -MaximumHistoryCount 100000 -HistoryNoDuplicates -HistorySaveStyle SaveIncrementally
         Set-PSReadLineKeyHandler -Key Tab -Function MenuComplete
         Set-PSReadLineKeyHandler -Key UpArrow -Function HistorySearchBackward
         Set-PSReadLineKeyHandler -Key DownArrow -Function HistorySearchForward
@@ -26,18 +28,21 @@ try {
         $global:SemanticRefreshAt = [datetime]::MinValue
         function global:Update-SemanticCommandCache {
             $names = [string[]]@(Get-Command -Name '*' -CommandType All -ErrorAction SilentlyContinue | ForEach-Object Name)
+            $specs = [string[]]@()
+            if ($global:PshlSettings.validateParameters) { $specs = [string[]]@(Get-PshlStaticParameterSpecs) }
+            $null = [Microsoft.PowerShell.PSConsoleReadLine]::SetSemanticParameterNames($specs)
             if ($names.Count -eq 0) {
-                $global:SemanticRefreshAt = [datetime]::UtcNow.AddSeconds(15)
+                $global:SemanticRefreshAt = [datetime]::UtcNow.AddSeconds($global:PshlSettings.refreshSeconds)
                 return [Microsoft.PowerShell.PSConsoleReadLine]::SemanticCommandCount()
             }
             $count = [Microsoft.PowerShell.PSConsoleReadLine]::SetSemanticCommandNames($names)
-            $global:SemanticRefreshAt = [datetime]::UtcNow.AddSeconds(15)
+            $global:SemanticRefreshAt = [datetime]::UtcNow.AddSeconds($global:PshlSettings.refreshSeconds)
             return $count
         }
         function global:prompt {
             $ok = $?
             if ([datetime]::UtcNow -ge $global:SemanticRefreshAt) {
-                try { $null = Update-SemanticCommandCache } catch { $global:SemanticRefreshAt = [datetime]::UtcNow.AddSeconds(15) }
+                try { $null = Update-SemanticCommandCache } catch { $global:SemanticRefreshAt = [datetime]::UtcNow.AddSeconds($global:PshlSettings.refreshSeconds) }
             }
             $p = $PWD.Path
             if ($p -eq $HOME) { $p = '~' } elseif ($p.StartsWith($HOME + '\',[StringComparison]::OrdinalIgnoreCase)) { $p = '~' + $p.Substring($HOME.Length) }

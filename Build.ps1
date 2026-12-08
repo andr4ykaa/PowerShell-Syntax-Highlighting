@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([string]$Root = (Join-Path $env:LOCALAPPDATA 'PSReadLine-Semantic-V04'))
+param([string]$Root = (Join-Path $env:LOCALAPPDATA 'PSReadLine-Semantic-V05'))
 $ErrorActionPreference = 'Stop'
 if ($PSVersionTable.PSEdition -ne 'Core' -or $PSVersionTable.PSVersion -lt [version]'7.2' -or [Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) { throw 'Build on Windows using PowerShell 7.2 or newer (pwsh). The resulting module supports both editions.' }
 $null = Get-Command git.exe, dotnet.exe -ErrorAction Stop
@@ -17,6 +17,14 @@ $code = [IO.File]::ReadAllText($render)
 $pattern = '(?s)(if\s*\(\(token\.TokenFlags\s*&\s*TokenFlags\.CommandName\)\s*!=\s*0\)\s*\{\s*)return\s+_options\._commandColor;'
 if ([regex]::Matches($code,$pattern).Count -ne 1) { throw 'Unexpected Render.cs command-color branch' }
 [IO.File]::WriteAllText($render,[regex]::Replace($code,$pattern,'${1}return IsUnknownSnapshotCommand(token) ? _options._errorColor : _options._commandColor;'),[Text.UTF8Encoding]::new($false))
+# Attach parameter classification to the existing parser and token-color method.
+$code = [IO.File]::ReadAllText($render)
+$parsePattern = '(?m)(^\s*_ast = Parser\.ParseInput\(text, out _tokens, out _parseErrors\);)'
+$colorPattern = '(?m)(^\s*case TokenKind\.Parameter:)(\s*case TokenKind\.Generic[^\r\n]+:)'
+if ([regex]::Matches($code,$parsePattern).Count -ne 1 -or [regex]::Matches($code,$colorPattern).Count -ne 1) { throw 'Unexpected upstream parameter hook' }
+$code = [regex]::Replace($code,$parsePattern,'${1}' + "`n            UpdateSemanticParameterOffsets(_ast);")
+$code = [regex]::Replace($code,$colorPattern,'${1}' + "`n                return IsUnknownSnapshotParameter(token) ? _options._errorColor : _options._parameterColor;" + '${2}')
+[IO.File]::WriteAllText($render,$code,[Text.UTF8Encoding]::new($false))
 Copy-Item (Join-Path $PSScriptRoot 'src\SemanticSnapshotV2.cs') (Join-Path $source 'PSReadLine\SemanticSnapshotV2.cs')
 Import-Module InvokeBuild -ErrorAction Stop
 Push-Location $source
@@ -29,6 +37,7 @@ $stage = Join-Path $Root ('build-' + [guid]::NewGuid().ToString('N'))
 $modules = Join-Path $stage 'modules'
 New-Item -ItemType Directory -Path $modules -Force | Out-Null
 Copy-Item $built (Join-Path $modules 'PSReadLine') -Recurse
+Copy-Item (Join-Path $PSScriptRoot 'scripts\SemanticSettings.ps1') (Join-Path $modules 'PSReadLine\SemanticSettings.ps1')
 Copy-Item (Join-Path $PSScriptRoot 'scripts\Start.ps1') (Join-Path $stage 'Start.ps1')
 $entry = Join-Path $Root 'Start.ps1'
 [IO.File]::WriteAllText($entry,('& ' + "'" + (Join-Path $stage 'Start.ps1').Replace("'","''") + "'"),[Text.UTF8Encoding]::new($false))

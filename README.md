@@ -2,7 +2,7 @@
 
 [![Build and tests](https://github.com/andr4ykaa/PowerShell-Syntax-Highlighting/actions/workflows/ci.yml/badge.svg)](https://github.com/andr4ykaa/PowerShell-Syntax-Highlighting/actions/workflows/ci.yml) [![VirusTotal](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fandr4ykaa%2FPowerShell-Syntax-Highlighting%2Fbadges%2Fvirustotal.json)](https://github.com/andr4ykaa/PowerShell-Syntax-Highlighting/blob/badges/virustotal.md) [![PowerShell](https://img.shields.io/badge/PowerShell-5.1%20%7C%207.3%2B-5391FE?logo=powershell&logoColor=white)](https://learn.microsoft.com/powershell/) [![License](https://img.shields.io/badge/License-BSD--2--Clause-blue)](LICENSE) [![Release](https://img.shields.io/github/v/release/andr4ykaa/PowerShell-Syntax-Highlighting?include_prereleases)](https://github.com/andr4ykaa/PowerShell-Syntax-Highlighting/releases)
 
-**Latest published release: v0.3.0-alpha (Windows PowerShell 5.1). V0.4 is in development; semantic checks passed in both editions and live highlighting was verified in PowerShell 7.7.0.**
+**Latest published release: v0.4.0-alpha. V0.5 parameter validation and configuration are under development.**
 
 Zsh-style command validation for Windows PowerShell. A small source patch for PSReadLine that highlights unknown command names in red while you type, before pressing Enter.
 
@@ -17,12 +17,12 @@ Get-Process              # known cmdlet: green
 - Case-insensitive command-name lookup using a cached C# HashSet.
 - Detects simple names of cmdlets, aliases, functions and external applications discovered by PowerShell.
 - Preserves PSReadLine's normal syntax highlighting, completion and history predictions.
-- Refreshes the command snapshot between commands (at most once per 15 seconds); manual refresh is also available.
+- Refreshes the command snapshot between commands (at most once per 15 seconds by default); manual refresh is also available.
 - Isolated build and launcher: does not replace the installed PSReadLine or edit your existing profile.
 
 ## Install from a release (v0.4 package format)
 
-When v0.4 is published, download `Install.ps1`, `PSReadLine.zip`, and `SHA256SUMS.txt` from the same tagged release into one directory. The old v0.3 module-only ZIP is not compatible. Inspect the installer source before running it; the checksum checks the archive against the published checksum, not the authenticity of the installer or release.
+Download `Install.ps1`, `PSReadLine.zip`, and `SHA256SUMS.txt` from the same tagged release into one directory. The old v0.3 module-only ZIP is not compatible. Inspect the installer source before running it; the checksum checks the archive against the published checksum, not the authenticity of the installer or release.
 
 ```powershell
 Unblock-File .\Install.ps1; & .\Install.ps1
@@ -42,6 +42,12 @@ To uninstall, exit the isolated shells and run:
 
 No administrator permissions, profile changes or system module replacements are needed. The install destination must not already exist. For now, uninstall before reinstalling; automatic updates and rollback are not implemented. Do not store personal files inside the installation directory. The uninstaller removes that directory after confirmation.
 
+## Experimental V0.5 settings and parameter highlighting
+
+The development build reads `%LOCALAPPDATA%\PowerShell-Syntax-Highlighting.config.json` at startup. Copy `config.example.json` to that path to customize colors, the 1–300 second cache refresh interval and parameter validation. Missing fields use defaults; invalid settings cause a warning and revert to defaults. ConsoleColor names are supported. Settings are outside the install directory and survive uninstallation. Restart the isolated shell after editing the file.
+
+The initial parameter validator supports imported, unshadowed, static built-in cmdlets in a small allowlist (Get-Process, Get-Date, Select-Object, Measure-Object, Sort-Object, Write-Output, Write-Host, Format-Table, Format-List, Get-Random). Only plain commands in a single top-level pipeline are checked. Unknown parameter names are colored with ErrorColor; exact names, aliases and prefixes retain the normal parameter color. Ambiguous prefixes, parameter sets, values, native flags, command aliases, dynamic parameters, splatting, nested scripts, multi-statement input and qualified names are not validated. Metadata can be stale until the next refresh. No command execution or filesystem access is added to the renderer. These changes are not yet a published or verified release.
+
 ## Build and run
 
 Build requirements: Windows, PowerShell 7.2+ (use a supported release), Git, .NET 8 SDK and InvokeBuild. The build downloads upstream PSReadLine v2.4.5 at a pinned commit and uses its original build system. One module layout targets Windows PowerShell 5.1 and PowerShell 7.3+ for interactive launch. Network access to GitHub and NuGet feeds is required.
@@ -57,13 +63,13 @@ Install-Module InvokeBuild -Scope CurrentUser
 ```
 
 ```powershell
-& "$env:LOCALAPPDATA\PSReadLine-Semantic-V04\Start.ps1"
+& "$env:LOCALAPPDATA\PSReadLine-Semantic-V05\Start.ps1"
 ```
 
-The launcher starts an isolated process of the calling PowerShell edition without the usual profile and uses a minimal green-arrow prompt. For PowerShell 7, run the launcher from `pwsh` or use `pwsh.exe -NoProfile -File "%LOCALAPPDATA%\PSReadLine-Semantic-V04\Start.ps1"` in Windows Terminal. To use it as a Windows Terminal profile, set its command line to:
+The launcher starts an isolated process of the calling PowerShell edition without the usual profile and uses a minimal green-arrow prompt. For PowerShell 7, run the launcher from `pwsh` or use `pwsh.exe -NoProfile -File "%LOCALAPPDATA%\PSReadLine-Semantic-V05\Start.ps1"` in Windows Terminal. To use it as a Windows Terminal profile, set its command line to:
 
 ```text
-%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe -NoLogo -NoProfile -File "%LOCALAPPDATA%\PSReadLine-Semantic-V04\Start.ps1"
+%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe -NoLogo -NoProfile -File "%LOCALAPPDATA%\PSReadLine-Semantic-V05\Start.ps1"
 ```
 
 To restore the standard shell, change the command line back to `powershell.exe -NoLogo`. No standard module files are replaced.
@@ -92,7 +98,7 @@ The launcher discovers command names using `Get-Command` outside the renderer an
 
 This is an experimental patch, not a complete PowerShell command resolver: quoted, path-qualified, module-qualified and dynamic command expressions are not semantically validated. Recently installed programs and newly defined functions can be missed until refresh. The snapshot can also include commands that are not runnable in the current context. Interactive launch requires PowerShell 7.3+ on Core; live highlighting was verified on 7.7.0. Linux and macOS are outside this migration scope. The isolated launcher does not load the user's profile. Upstream tests are not claimed to pass.
 
-The original v0.2 implementation was built and manually verified on Windows PowerShell 5.1; the standalone package also built successfully on Windows with an existing NuGet cache. V0.3 passed 14 automated checks locally and in CI. V0.4 passed 19 semantic checks per edition locally and in Windows CI. Live highlighting was confirmed on PowerShell 7.7.0; remaining interactive acceptance checks are pending. See [TESTING.md](TESTING.md) for acceptance checks.
+The original v0.2 implementation was built and manually verified on Windows PowerShell 5.1; the standalone package also built successfully on Windows with an existing NuGet cache. V0.3 passed 14 automated checks locally and in CI. V0.4 passed 19 semantic checks and six installer checks per edition locally and in Windows CI. Live highlighting was confirmed on PowerShell 7.7.0; remaining interactive acceptance checks are pending. See [TESTING.md](TESTING.md) for acceptance checks.
 
 ## Automated checks and security
 

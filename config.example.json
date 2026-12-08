@@ -1,0 +1,8 @@
+{
+  "commandColor": "Green",
+  "errorColor": "Red",
+  "parameterColor": "Cyan",
+  "inlinePredictionColor": "DarkGray",
+  "refreshSeconds": 15,
+  "validateParameters": true
+}
