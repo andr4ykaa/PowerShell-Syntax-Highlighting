@@ -95,22 +95,63 @@ try {
     # Exercise metadata collection against the real installed built-in cmdlet.
     $null=Microsoft.PowerShell.Management\Get-Process -Id $PID
     $specs=[string[]]@(Get-PshlStaticParameterSpecs)
-    Assert-Equal ($specs -contains 'Get-Process|Name') $true 'real cmdlet parameter discovery'
+    Assert-Equal ($specs -contains 'Get-Process|Name|Name|formal') $true 'real cmdlet parameter discovery'
     $null=$type::SetSemanticParameterNames($specs)
     Test-ParameterColor 'Get-Process -NoSuchParameter' '-NoSuchParameter' $errorColor
     function global:Get-Process { param([switch]$NoSuchParameter) }
     try {
         $specs=[string[]]@(Get-PshlStaticParameterSpecs)
-        Assert-Equal ($specs -contains 'Get-Process|Name') $false 'shadowed command excluded'
+        Assert-Equal ($specs -contains 'Get-Process|Name|Name|formal') $false 'shadowed command excluded'
     } finally { Remove-Item Function:\Get-Process -ErrorAction SilentlyContinue }
+    # Exact names beat prefixes; aliases belonging to one parameter do not create ambiguity.
+    $type::SetSemanticAmbiguousColor([ConsoleColor]::Yellow)
+    $ambiguousColor = "$([char]27)[93m"
+    $null=$type::SetSemanticParameterNames([string[]]@('Get-Process|Name|Name|formal','Get-Process|Names|Name|formal','Get-Process|Namespace|Namespace|formal','Get-Process|InputObject|InputObject|formal','Get-Process|InformationAction|InformationAction|common','Get-Process|IncludeUserName|IncludeUserName|formal','Get-Process|Verbose|Verbose|common','Get-Process|Debug|Debug|common'))
+    Test-ParameterColor 'Get-Process -Name' '-Name' $parameterColor
+    Test-ParameterColor 'Get-Process -Names' '-Names' $parameterColor
+    Test-ParameterColor 'Get-Process -Na' '-Na' $ambiguousColor
+    Test-ParameterColor 'Get-Process -In' '-In' $ambiguousColor
+    Test-ParameterColor 'Get-Process -Inf' '-Inf' $parameterColor
+    $null=$type::SetSemanticParameterNames([string[]]@('Get-Process|Name|Name|formal','Get-Process|Names|Name|formal','Get-Process|InputObject|InputObject|formal','Get-Process|InformationAction|InformationAction|common'))
+    Test-ParameterColor 'Get-Process -Na' '-Na' $parameterColor
+    Test-ParameterColor 'Get-Process -In' '-In' $parameterColor
+    $type::SetSemanticAmbiguousColor([ConsoleColor]::Magenta)
+    $null=$type::SetSemanticParameterNames([string[]]@('Get-Process|InputObject','Get-Process|IncludeUserName'))
+    Test-ParameterColor 'Get-Process -In' '-In' "$([char]27)[95m"
+    $type::SetSemanticAmbiguousColor([ConsoleColor]::Yellow)
+    # Reset stale verdicts when the metadata snapshot is cleared.
+    $null=$type::SetSemanticParameterNames([string[]]@())
+    Test-ParameterColor 'Get-Process -In' '-In' $parameterColor
+    Set-Alias -Name pshltestalias -Value Get-Process -Scope Global
+    Set-Alias -Name pshltestchain -Value pshltestalias -Scope Global
+    Set-Alias -Name pshltestdynamic -Value Get-Content -Scope Global
+    try {
+        $specs=[string[]]@(Get-PshlStaticParameterSpecs)
+        Assert-Equal ($specs -contains 'Get-Service|Name|Name|formal') $true 'discovery beyond old allowlist'
+        Assert-Equal ($specs -contains 'pshltestalias|Name|Name|formal') $true 'alias discovered'
+        Assert-Equal ($specs -contains 'pshltestchain|Name|Name|formal') $true 'alias chain discovered'
+        Assert-Equal (@($specs -like 'pshltestdynamic|*').Count) 0 'dynamic alias excluded'
+        $null=$type::SetSemanticParameterNames($specs)
+        Test-ParameterColor 'pshltestalias -NoSuchParameter' '-NoSuchParameter' $errorColor
+        Test-ParameterColor 'pshltestchain -Name' '-Name' $parameterColor
+        Test-ParameterColor 'Get-Service -NoSuchParameter' '-NoSuchParameter' $errorColor
+        Test-ParameterColor 'pshltestdynamic -NoSuchParameter' '-NoSuchParameter' $parameterColor
+        function global:Get-Process { param([switch]$NoSuchParameter) }
+        try {
+            $specs=[string[]]@(Get-PshlStaticParameterSpecs)
+            Assert-Equal (@($specs -like 'pshltestalias|*').Count) 0 'alias to shadowed target excluded'
+        } finally { Remove-Item Function:\Get-Process -ErrorAction SilentlyContinue }
+    } finally { Remove-Item Alias:\pshltestalias,Alias:\pshltestchain,Alias:\pshltestdynamic -ErrorAction SilentlyContinue }
     $configPath=Join-Path ([IO.Path]::GetTempPath()) ('pshl-config-test-' + [guid]::NewGuid().ToString('N') + '.json')
     try {
         $settings=Read-PshlSettings -Path $configPath
         Assert-Equal $settings.commandColor 'Green' 'default color'
+        Assert-Equal $settings.ambiguousParameterColor 'Yellow' 'default ambiguous color'
         Assert-Equal $settings.validateParameters $true 'default validation enabled'
-        '{"commandColor":"Yellow","refreshSeconds":30,"validateParameters":false}' | Set-Content -LiteralPath $configPath -Encoding ASCII
+        '{"commandColor":"Yellow","ambiguousParameterColor":"Magenta","refreshSeconds":30,"validateParameters":false}' | Set-Content -LiteralPath $configPath -Encoding ASCII
         $settings=Read-PshlSettings -Path $configPath
         Assert-Equal $settings.commandColor 'Yellow' 'custom command color'
+        Assert-Equal $settings.ambiguousParameterColor 'Magenta' 'custom ambiguous color'
         Assert-Equal $settings.refreshSeconds 30 'custom refresh interval'
         Assert-Equal $settings.validateParameters $false 'validation disabled by configuration'
         Assert-Equal $settings.errorColor 'Red' 'partial configuration inherits defaults'

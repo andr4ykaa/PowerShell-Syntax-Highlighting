@@ -20,6 +20,7 @@ try {
         $env:PSModulePath += ';' + $env:PSRL_SEMANTIC_ORIGINAL_PATH + ';' + (Join-Path $PSHOME 'Modules')
         Remove-Item Env:PSRL_SEMANTIC_ORIGINAL_PATH,Env:PSRL_SEMANTIC_MODULE_ROOT -ErrorAction SilentlyContinue
         $global:PshlSettings = Read-PshlSettings
+        $type::SetSemanticAmbiguousColor([ConsoleColor]$global:PshlSettings.ambiguousParameterColor)
         Set-PSReadLineOption -Colors @{Command=$global:PshlSettings.commandColor;Error=$global:PshlSettings.errorColor;Parameter=$global:PshlSettings.parameterColor;InlinePrediction=$global:PshlSettings.inlinePredictionColor} -PredictionSource History -PredictionViewStyle InlineView -MaximumHistoryCount 100000 -HistoryNoDuplicates -HistorySaveStyle SaveIncrementally
         Set-PSReadLineKeyHandler -Key Tab -Function MenuComplete
         Set-PSReadLineKeyHandler -Key UpArrow -Function HistorySearchBackward
@@ -29,7 +30,10 @@ try {
         function global:Update-SemanticCommandCache {
             $names = [string[]]@(Get-Command -Name '*' -CommandType All -ErrorAction SilentlyContinue | ForEach-Object Name)
             $specs = [string[]]@()
-            if ($global:PshlSettings.validateParameters) { $specs = [string[]]@(Get-PshlStaticParameterSpecs) }
+            # Never keep stale parameter verdicts if discovery fails.
+            try {
+                if ($global:PshlSettings.validateParameters) { $specs = [string[]]@(Get-PshlStaticParameterSpecs) }
+            } catch { $specs = [string[]]@() }
             $null = [Microsoft.PowerShell.PSConsoleReadLine]::SetSemanticParameterNames($specs)
             if ($names.Count -eq 0) {
                 $global:SemanticRefreshAt = [datetime]::UtcNow.AddSeconds($global:PshlSettings.refreshSeconds)
