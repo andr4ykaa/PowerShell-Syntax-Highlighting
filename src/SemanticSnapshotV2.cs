@@ -142,6 +142,9 @@ namespace Microsoft.PowerShell
         {
             var snapshot = _semanticSnapshotV2;
             string name = token == null ? null : token.Text;
+            if (token != null && _semanticUncertainCommandOffsets != null &&
+                _semanticUncertainCommandOffsets.Contains(token.Extent.StartOffset))
+                return snapshot != null && snapshot.Names.Contains(name) ? _options._commandColor : _options._defaultTokenColor;
             if (snapshot == null || string.IsNullOrEmpty(name) || !SemanticNameV2.IsMatch(name)) return _options._commandColor;
             if (snapshot.Names.Contains(name)) return _options._commandColor;
             if (!snapshot.Complete) return _options._defaultTokenColor;
@@ -237,23 +240,268 @@ namespace Microsoft.PowerShell
             return snapshot == null ? 0 : snapshot.Count;
         }
 
-        // The existing parser already supplies the AST. Do not parse again, resolve
-        // commands, invoke PowerShell, or access the filesystem in the renderer.
+        // A separate immutable resolution map covers aliases and function/filter
+        // names even when parameter metadata is unavailable. Empty targets mark
+        // potentially arbitrary code or ambiguous resolution.
+        private static volatile Dictionary<string, string> _semanticScopeAliases;
+        private HashSet<int> _semanticUncertainCommandOffsets;
+        private static readonly HashSet<string> ScopeMutators = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "Set-Alias", "New-Alias", "Remove-Alias", "Import-Alias", "sal", "nal", "ipal",
+            "Import-Module", "Remove-Module", "New-Module", "Export-ModuleMember", "ipmo", "rmo", "nmo",
+            "Invoke-Expression", "iex", "Invoke-Command", "icm", "Get-Command", "gcm",
+            "Set-Item", "New-Item", "Remove-Item", "Rename-Item", "Copy-Item", "Move-Item", "Clear-Item",
+            "si", "ni", "ri", "rm", "del", "erase", "rd", "rmdir", "ren", "rni", "mv", "mi", "cp", "cpi", "copy", "cli",
+            "Set-Variable", "New-Variable", "Remove-Variable", "Clear-Variable", "sv", "nv", "rv", "clv",
+            "Set-Location", "Push-Location", "Pop-Location", "cd", "chdir", "sl", "pushd", "popd",
+            "New-PSDrive", "Remove-PSDrive", "Enter-PSSession", "Exit-PSSession", "Import-PSSession",
+            "Set-PSBreakpoint", "Enter-PSHostProcess", "Exit-PSHostProcess", "Invoke-Item", "ii"
+        };
+
+        public static void SetSemanticScopeInventory(string[] entries)
+        {
+            var aliases = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            if (entries != null)
+            {
+                foreach (string entry in entries)
+                {
+                    if (entry == null) continue;
+                    int separator = entry.IndexOf('|');
+                    if (separator <= 0) continue;
+                    string name = entry.Substring(0, separator);
+                    if (!SemanticNameV2.IsMatch(name)) continue;
+                    // A duplicate or missing target is uncertain, not a resolution.
+                    aliases[name] = aliases.ContainsKey(name) ? null : entry.Substring(separator + 1);
+                }
+            }
+            _semanticScopeAliases = aliases;
+        }
+
+        // Provider context is captured at prompt time, never by the renderer.
+        private static volatile bool _semanticFileSystemContext;
+        private static volatile bool _semanticAbsoluteSearchRoots;
+        public static void SetSemanticScopeContext(bool fileSystem, bool absoluteSearchRoots)
+        {
+            _semanticFileSystemContext = fileSystem;
+            _semanticAbsoluteSearchRoots = absoluteSearchRoots;
+        }
+
+        private static readonly HashSet<string> FileOperations = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "Set-Item", "New-Item", "Remove-Item", "Rename-Item", "Copy-Item", "Move-Item", "Clear-Item",
+            "Set-Location", "Push-Location", "mkdir"
+        };
+        private static readonly HashSet<string> LiteralPathParameters = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        { "Path", "LiteralPath", "Destination", "NewName", "Name", "ItemType" };
+        private static readonly HashSet<string> FileSwitches = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        { "Force", "Recurse", "PassThru", "WhatIf", "Confirm", "Verbose", "Debug" };
+
+        // Deliberately small grammar: common literal filesystem paths and explicit
+        // full parameter names only. No provider-qualified, dynamic, splatted,
+        // pipeline-fed or drive-relative operands. This is not a parameter binder.
+        private static bool IsLiteralFileOperation(CommandAst command, string operation)
+        {
+            if (!_semanticFileSystemContext || !_semanticAbsoluteSearchRoots) return false;
+            if (!FileOperations.Contains(operation)) return false;
+            // Avoid pipeline input changing the effective path/provider.
+            var pipeline = command.Parent as PipelineAst;
+            if (pipeline == null || pipeline.PipelineElements.Count != 1 || command.Redirections.Count != 0) return false;
+            int operands = 0;
+            bool needsValue = false;
+            for (int i = 1; i < command.CommandElements.Count; i++)
+            {
+                var item = command.CommandElements[i];
+                var parameter = item as CommandParameterAst;
+                if (parameter != null)
+                {
+                    if (needsValue || parameter.Argument != null) return false;
+                    if (FileSwitches.Contains(parameter.ParameterName)) continue;
+                    if (!LiteralPathParameters.Contains(parameter.ParameterName)) return false;
+                    needsValue = true;
+                    continue;
+                }
+                var literal = item as StringConstantExpressionAst;
+                if (literal == null || string.IsNullOrEmpty(literal.Value) || literal.Value.IndexOf(':') >= 0 ||
+                    literal.Value.StartsWith("-", StringComparison.Ordinal)) return false;
+                operands++;
+                needsValue = false;
+            }
+            return !needsValue && operands > 0;
+        }
+
+        private static bool MayChangeResolution(CommandAst command, Dictionary<string, string> aliases)
+        {
+            if (command.InvocationOperator != TokenKind.Unknown || command.CommandElements.Count == 0) return true;
+            string name = command.GetCommandName();
+            if (string.IsNullOrEmpty(name)) return true;
+            // Follow actual aliases before classifying a leaf. Trusted filesystem
+            // operations are explicitly marked by the imported-command inventory.
+            for (int depth = 0; depth < 32; depth++)
+            {
+                string target;
+                if (aliases != null && aliases.TryGetValue(name, out target))
+                {
+                    if (string.IsNullOrEmpty(target)) return true;
+                    if (target.StartsWith("@file:", StringComparison.Ordinal))
+                        return !IsLiteralFileOperation(command, target.Substring(6));
+                    name = target;
+                    continue;
+                }
+                int qualifier = name.LastIndexOf('\\');
+                string leaf = qualifier < 0 ? name : name.Substring(qualifier + 1);
+                if (ScopeMutators.Contains(leaf) || FileOperations.Contains(leaf)) return true;
+                return !SemanticNameV2.IsMatch(name) || name.EndsWith(".ps1", StringComparison.OrdinalIgnoreCase);
+            }
+            return true; // cycle or excessive alias depth
+        }
+
+        private static bool IsDeferredNode(Ast node, ScriptBlockAst root)
+        {
+            for (Ast parent = node.Parent; parent != null; parent = parent.Parent)
+            {
+                if (parent is ScriptBlockAst) return !ReferenceEquals(parent, root);
+            }
+            return true;
+        }
+
+        // A literal block stored in a variable is not executed. A block supplied
+        // directly to a command may execute now (ForEach-Object, Where-Object, etc.).
+        // Preserve the barrier for explicit scope mutations in those callbacks,
+        // without using their parameter metadata or treating all method calls as mutations.
+        private static bool IsPotentialCallback(Ast node, ScriptBlockAst root)
+        {
+            bool callback = false;
+            for (Ast parent = node.Parent; parent != null; parent = parent.Parent)
+            {
+                var block = parent as ScriptBlockAst;
+                if (block == null) continue;
+                if (ReferenceEquals(block, root)) return callback;
+                var expression = block.Parent as ScriptBlockExpressionAst;
+                if (expression == null || !(expression.Parent is CommandAst || expression.Parent is CommandParameterAst)) return false;
+                callback = true;
+            }
+            return false;
+        }
+
+        // One narrow UX exception: a no-argument ToString() on the output of a
+        // bare, parameterless Get-Date with current static metadata. Do not treat
+        // arbitrary member calls, receivers or shadowed Get-Date as pure.
+        private static bool IsDateToString(InvokeMemberExpressionAst member,
+            Dictionary<string, ParameterMetadata> metadata, Dictionary<string, string> aliases)
+        {
+            if (member.Static || (member.Arguments != null && member.Arguments.Count != 0) || metadata == null || !metadata.ContainsKey("Get-Date") ||
+                (aliases != null && aliases.ContainsKey("Get-Date"))) return false;
+            var method = member.Member as StringConstantExpressionAst;
+            var receiver = member.Expression as ParenExpressionAst;
+            var pipeline = receiver == null ? null : receiver.Pipeline as PipelineAst;
+            if (method == null || !method.Value.Equals("ToString", StringComparison.OrdinalIgnoreCase) ||
+                pipeline == null || pipeline.PipelineElements.Count != 1) return false;
+            var command = pipeline.PipelineElements[0] as CommandAst;
+            return command != null && command.InvocationOperator == TokenKind.Unknown && command.CommandElements.Count == 1 &&
+                command.Redirections.Count == 0 && string.Equals(command.GetCommandName(), "Get-Date", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static bool IsCallbackToString(InvokeMemberExpressionAst member)
+        {
+            var method = member.Member as StringConstantExpressionAst;
+            var receiver = member.Expression as VariableExpressionAst;
+            return !member.Static && (member.Arguments == null || member.Arguments.Count == 0) &&
+                method != null && method.Value.Equals("ToString", StringComparison.OrdinalIgnoreCase) &&
+                receiver != null && (receiver.VariablePath.UserPath == "_" ||
+                    receiver.VariablePath.UserPath.Equals("PSItem", StringComparison.OrdinalIgnoreCase));
+        }
+
+        private static bool IsResolutionVariable(VariableExpressionAst variable)
+        {
+            string path = variable.VariablePath.UserPath;
+            int colon = path.IndexOf(':');
+            if (colon < 0) return false;
+            string drive = path.Substring(0, colon);
+            // Reads of $env:... are common and do not mutate the provider.
+            bool written = false;
+            for (Ast node = variable.Parent; node != null; node = node.Parent)
+            {
+                var assignment = node as AssignmentStatementAst;
+                if (assignment != null && variable.Extent.StartOffset >= assignment.Left.Extent.StartOffset &&
+                    variable.Extent.EndOffset <= assignment.Left.Extent.EndOffset) { written = true; break; }
+                if (node is UnaryExpressionAst) { written = true; break; }
+            }
+            if (!written) return false;
+            // Ordinary scoped variables do not directly modify command providers.
+            return !drive.Equals("global", StringComparison.OrdinalIgnoreCase) &&
+                !drive.Equals("local", StringComparison.OrdinalIgnoreCase) &&
+                !drive.Equals("script", StringComparison.OrdinalIgnoreCase) &&
+                !drive.Equals("private", StringComparison.OrdinalIgnoreCase) &&
+                !drive.Equals("using", StringComparison.OrdinalIgnoreCase);
+        }
+
+        // Walk the existing AST, not the input text. Statement blocks, pipelines,
+        // assignments, and subexpressions share the current execution context.
+        // Deferred script blocks may run later/in another runspace; do not assume
+        // their command resolution matches the interactive snapshot. Explicit
+        // scope mutations poison the entire input (including loops/branches and
+        // possible alias-to-function shadowing), not just text after the mutation.
+        // This is a conservative syntactic guard, not a dataflow interpreter.
         private void UpdateSemanticParameterOffsets(Ast rootAst)
         {
-            var ast = rootAst as ScriptBlockAst;
             _semanticUnknownParameterOffsets = null;
             _semanticAmbiguousParameterOffsets = null;
+            _semanticUncertainCommandOffsets = null;
+            var root = rootAst as ScriptBlockAst;
+            if (root == null) return;
             var snapshot = _semanticParameterNames;
-            if (snapshot == null || snapshot.Count == 0 || ast == null || ast.ParamBlock != null ||
-                ast.DynamicParamBlock != null || ast.BeginBlock != null || ast.ProcessBlock != null ||
-                ast.EndBlock == null || ast.EndBlock.Statements.Count != 1) return;
-            var pipeline = ast.EndBlock.Statements[0] as PipelineAst;
-            if (pipeline == null) return;
-            foreach (var element in pipeline.PipelineElements)
+            var aliases = _semanticScopeAliases;
+            bool uncertain = root.ParamBlock != null || root.DynamicParamBlock != null ||
+                root.BeginBlock != null || root.ProcessBlock != null;
+            bool resolutionEffect = false;
+            int immediateCommands = 0;
+            CommandAst onlyImmediate = null;
+            var commands = new List<CommandAst>();
+            foreach (Ast node in root.FindAll(n => n is CommandAst || n is FunctionDefinitionAst ||
+                n is TypeDefinitionAst || n is UsingStatementAst || n is InvokeMemberExpressionAst ||
+                n is VariableExpressionAst || n is ErrorStatementAst || n is ErrorExpressionAst, true))
             {
-                var command = element as CommandAst;
-                if (command == null || command.InvocationOperator != TokenKind.Unknown || command.CommandElements.Count == 0) continue;
+                var command = node as CommandAst;
+                bool deferred = IsDeferredNode(node, root);
+                if (command != null)
+                {
+                    commands.Add(command);
+                    if (!deferred) { immediateCommands++; onlyImmediate = command; }
+                    if ((!deferred || IsPotentialCallback(node, root)) && MayChangeResolution(command, aliases)) resolutionEffect = true;
+                }
+                else
+                {
+                    if (deferred && !IsPotentialCallback(node, root)) continue;
+                    var variable = node as VariableExpressionAst;
+                    var member = node as InvokeMemberExpressionAst;
+                    if (member != null)
+                    {
+                        if (!IsDateToString(member, snapshot, aliases) && !(deferred && IsCallbackToString(member))) uncertain = true;
+                        // The ToString exceptions are UX heuristics; arbitrary
+                        // member calls and explicit callback mutations still guard.
+                    }
+                    else if (variable == null || IsResolutionVariable(variable)) uncertain = true;
+                }
+            }
+            // A standalone static mutator is resolved before its own effect.
+            // In a compound input, ordering (especially across loops) is not
+            // assumed; even a later mutator can affect an earlier iteration.
+            bool standalone = immediateCommands == 1 && commands.Count == 1 && root.EndBlock != null &&
+                root.EndBlock.Statements.Count == 1 && root.EndBlock.Statements[0] is PipelineAst &&
+                ReferenceEquals(onlyImmediate.Parent, root.EndBlock.Statements[0]);
+            uncertain = uncertain || (resolutionEffect && !standalone);
+            foreach (var command in commands)
+            {
+                if (uncertain || IsDeferredNode(command, root) || command.InvocationOperator != TokenKind.Unknown)
+                {
+                    if (command.CommandElements.Count > 0)
+                    {
+                        if (_semanticUncertainCommandOffsets == null) _semanticUncertainCommandOffsets = new HashSet<int>();
+                        _semanticUncertainCommandOffsets.Add(command.CommandElements[0].Extent.StartOffset);
+                    }
+                    continue;
+                }
+                if (snapshot == null || snapshot.Count == 0 || command.InvocationOperator != TokenKind.Unknown || command.CommandElements.Count == 0) continue;
                 var name = command.CommandElements[0] as StringConstantExpressionAst;
                 if (name == null || name.StringConstantType != StringConstantType.BareWord) continue;
                 ParameterMetadata metadata;

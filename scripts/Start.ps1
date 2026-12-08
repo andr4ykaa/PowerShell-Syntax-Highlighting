@@ -36,10 +36,9 @@ try {
         }
         function global:prompt {
             $ok = $?
-            # Cheap gate before entering discovery or constructing a new snapshot.
-            if ([datetime]::UtcNow -ge $global:PshlCacheState.NextCheckUtc -or (Test-PshlWorkerDue -State $global:PshlCacheState)) {
-                $null = Update-PshlCache -State $global:PshlCacheState
-            } else { $global:PshlCacheState.FastSkips++ }
+            # Refresh provider/search-root context on every prompt. Update-PshlCache
+            # owns the discovery deadline and worker-ready gate; no duplicate gate here.
+            $null = Update-PshlCache -State $global:PshlCacheState
             $p = $PWD.Path
             if ($p -eq $HOME) { $p = '~' } elseif ($p.StartsWith($HOME + '\',[StringComparison]::OrdinalIgnoreCase)) { $p = '~' + $p.Substring($HOME.Length) }
             $color = if ($ok) {'Green'} else {'Red'}

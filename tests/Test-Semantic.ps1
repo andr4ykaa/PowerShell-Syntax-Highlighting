@@ -88,7 +88,7 @@ try {
     Test-ParameterColor 'gps -NoSuchParameter' '-NoSuchParameter' $parameterColor
     Test-ParameterColor "& 'Get-Process' -NoSuchParameter" '-NoSuchParameter' $parameterColor
     Test-ParameterColor 'Get-Process @args -NoSuchParameter' '-NoSuchParameter' $parameterColor
-    Test-ParameterColor 'Get-Process; Get-Process -NoSuchParameter' '-NoSuchParameter' $parameterColor
+    Test-ParameterColor 'Get-Process; Get-Process -NoSuchParameter' '-NoSuchParameter' $errorColor
     $null=$type::SetSemanticParameterNames([string[]]@())
     Test-ParameterColor 'Get-Process -NoSuchParameter' '-NoSuchParameter' $parameterColor
     . (Join-Path (Split-Path $manifest -Parent) 'SemanticSettings.ps1')

@@ -111,6 +111,7 @@ function global:Get-PshlCacheInventory {
         $names.Add($name)
         $detail = "$name|$kind|$($cmd.ModuleName)"
         if ($cmd -is [System.Management.Automation.AliasInfo]) { $detail += "|$($cmd.Definition)" }
+        elseif ($cmd -is [System.Management.Automation.FunctionInfo] -and $name -ieq 'mkdir') { $detail += "|$($cmd.Definition)" }
         elseif ($cmd -is [System.Management.Automation.CmdletInfo]) { $detail += "|$($cmd.ImplementingType.AssemblyQualifiedName)|$($cmd.Module.Path)" }
         $details.Add($detail)
     }
@@ -118,6 +119,44 @@ function global:Get-PshlCacheInventory {
     $names.Sort([StringComparer]::Ordinal)
     $details.Sort([StringComparer]::Ordinal)
     @{ Commands=$commands; NamesKey=[string]::Join("`n",$names.ToArray()); MetadataKey=[string]::Join("`n",$details.ToArray()) }
+}
+
+# Capture alias targets, arbitrary functions and narrowly trusted file operations.
+# The default mkdir definition comes from the current engine, not a hardcoded
+# source hash or an invocation of user code. A redefined mkdir is not trusted.
+function global:Publish-PshlScopeInventory {
+    param([hashtable]$Inventory)
+    $rows = [Collections.Generic.List[string]]::new()
+    $fileOps = @('Set-Item','New-Item','Remove-Item','Rename-Item','Copy-Item','Move-Item','Clear-Item','Set-Location','Push-Location')
+    $stockNewItem = @($Inventory.Commands | Where-Object { $_.Name -ieq 'New-Item' -and $_ -is [System.Management.Automation.CmdletInfo] })
+    $trustedNewItem = $stockNewItem.Count -eq 1 -and $stockNewItem[0].ModuleName -eq 'Microsoft.PowerShell.Management' -and $stockNewItem[0].ImplementingType.FullName -eq 'Microsoft.PowerShell.Commands.NewItemCommand'
+    foreach ($cmd in $Inventory.Commands) {
+        if ($cmd -is [System.Management.Automation.AliasInfo]) {
+            $target = [string]$cmd.Definition
+            if ($target.StartsWith('@file:',[StringComparison]::Ordinal)) { $target = '' }
+            $rows.Add("$($cmd.Name)|$target")
+        }
+        elseif ($cmd.CommandType -in @([System.Management.Automation.CommandTypes]::Function,[System.Management.Automation.CommandTypes]::Filter)) {
+            $target = ''
+            if ($cmd.Name -ieq 'mkdir' -and $trustedNewItem) {
+                try {
+                    if ($null -eq (Get-Variable -Name PshlStockMkdirDefinition -Scope Global -ErrorAction SilentlyContinue)) {
+                        $global:PshlStockMkdirDefinition = ''
+                        $default = @([System.Management.Automation.Runspaces.InitialSessionState]::CreateDefault2().Commands | Where-Object { $_ -is [System.Management.Automation.Runspaces.SessionStateFunctionEntry] -and $_.Name -ieq 'mkdir' })
+                        if ($default.Count -eq 1) { $global:PshlStockMkdirDefinition = ([string]$default[0].Definition).Replace("`r`n","`n").Trim() }
+                    }
+                    if ($global:PshlStockMkdirDefinition -and ([string]$cmd.Definition).Replace("`r`n","`n").Trim() -ceq $global:PshlStockMkdirDefinition) { $target = '@file:mkdir' }
+                } catch { $target = '' }
+            }
+            $rows.Add("$($cmd.Name)|$target")
+        } elseif ($cmd -is [System.Management.Automation.CmdletInfo] -and $cmd.Name -in $fileOps) {
+            $target = ''
+            $expectedType = 'Microsoft.PowerShell.Commands.' + $cmd.Name.Replace('-','') + 'Command'
+            if ($cmd.ModuleName -eq 'Microsoft.PowerShell.Management' -and $cmd.ImplementingType.FullName -eq $expectedType) { $target = '@file:' + $cmd.Name }
+            $rows.Add("$($cmd.Name)|$target")
+        }
+    }
+    [Microsoft.PowerShell.PSConsoleReadLine]::SetSemanticScopeInventory($rows.ToArray())
 }
 
 function global:Get-PshlFullCommandNames {
@@ -328,6 +367,7 @@ function global:Update-PshlAsyncCache {
             $specs=[string[]]@()
             if ($settings.validateParameters) { $specs=[string[]]@(Get-PshlStaticParameterSpecs -Commands $inventory.Commands -MetadataCache $State.Memo) }
             else { $State.Memo.Clear() }
+            Publish-PshlScopeInventory -Inventory $inventory
             $null=$type::SetSemanticParameterNames($specs)
             $State.MetadataRows=$specs.Count; $State.MetadataRefreshes++
             $State.LastMetadataUtc=[datetime]::UtcNow
@@ -340,7 +380,7 @@ function global:Update-PshlAsyncCache {
         $State.Path=$env:PATH; $State.ModulePath=$env:PSModulePath; $State.PathExt=$env:PATHEXT
         $State.Validate=$settings.validateParameters; $State.Initialized=$true
     } catch {
-        $null=$type::SetSemanticPartialCommandNames([string[]]@()); $null=$type::SetSemanticParameterNames([string[]]@())
+        $null=$type::SetSemanticPartialCommandNames([string[]]@()); $null=$type::SetSemanticParameterNames([string[]]@()); $type::SetSemanticScopeInventory([string[]]@())
         $State.Initialized=$false; $State.CatalogReady=$false; $State.CatalogEntries=@(); $State.ScanRequested=$true
         $State.Generation++; $State.MetadataRows=0; $State.Failures++; $State.LastError=$_.Exception.Message; $State.LastReason='error'; $State.Memo.Clear()
     } finally {
@@ -352,8 +392,15 @@ function global:Update-PshlAsyncCache {
 
 function global:Update-PshlCache {
     param([Parameter(Mandatory=$true)][hashtable]$State, [switch]$Force, [switch]$CheckNow)
-    if ($State.AsyncDiscovery) { return (Update-PshlAsyncCache -State $State -Force:$Force -CheckNow:$CheckNow) }
     $type = [Microsoft.PowerShell.PSConsoleReadLine]
+    # The current provider can change even when discovery is not due. Do not
+    # reuse FileSystem assumptions from a previous prompt on Alias:/Function:.
+    if (!$State.ContainsKey('ScopeAbsoluteSearchRoots') -or $State.ScopePath -cne $env:PATH -or $State.ScopeModulePath -cne $env:PSModulePath) {
+        $State.ScopeAbsoluteSearchRoots = !(Test-PshlRelativeSearchRoot)
+        $State.ScopePath = $env:PATH; $State.ScopeModulePath = $env:PSModulePath
+    }
+    $type::SetSemanticScopeContext(($ExecutionContext.SessionState.Path.CurrentLocation.Provider.Name -eq 'FileSystem'),[bool]$State.ScopeAbsoluteSearchRoots)
+    if ($State.AsyncDiscovery) { return (Update-PshlAsyncCache -State $State -Force:$Force -CheckNow:$CheckNow) }
     $now = [datetime]::UtcNow
     if (!$Force -and !$CheckNow -and $now -lt $State.NextCheckUtc) {
         $State.FastSkips++
@@ -386,6 +433,7 @@ function global:Update-PshlCache {
             $specs = [string[]]@()
             if ($settings.validateParameters) { $specs = [string[]]@(Get-PshlStaticParameterSpecs -Commands $inventory.Commands -MetadataCache $State.Memo) }
             else { $State.Memo.Clear() }
+            Publish-PshlScopeInventory -Inventory $inventory
             $null = $type::SetSemanticParameterNames($specs)
             $State.MetadataRows = $specs.Count
             $State.MetadataRefreshes++
@@ -406,6 +454,7 @@ function global:Update-PshlCache {
     } catch {
         # Fail open: no false red verdict from an invalidated snapshot.
         $null = $type::SetSemanticParameterNames([string[]]@())
+        $type::SetSemanticScopeInventory([string[]]@())
         $null = $type::SetSemanticCommandNames([string[]]@())
         $State.Initialized = $false; $State.MetadataRows = 0; $State.Failures++
         $State.LastError = $_.Exception.Message; $State.LastReason = 'error'; $State.Memo.Clear()
