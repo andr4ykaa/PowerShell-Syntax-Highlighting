@@ -9,6 +9,14 @@ try {
     if (!$type.Assembly.Location.StartsWith($builds[0].FullName + '\', [StringComparison]::OrdinalIgnoreCase)) { throw 'Wrong PSReadLine assembly' }
     $method = $type.GetMethod('IsUnknownSnapshotCommand', [Reflection.BindingFlags]'NonPublic,Static')
     if (!$method) { throw 'Semantic renderer predicate missing' }
+    $renderer = $type.GetMethod('GetTokenColor', [Reflection.BindingFlags]'NonPublic,Instance')
+    $singleton = $type.GetField('_singleton', [Reflection.BindingFlags]'NonPublic,Static')
+    if (!$renderer -or !$singleton) { throw 'Renderer hook unavailable' }
+    $instance = $singleton.GetValue($null)
+    $options = $type::GetOptions()
+    $commandColor = $options.CommandColor
+    $errorColor = $options.ErrorColor
+    if ($commandColor -eq $errorColor) { throw 'Renderer colors must differ for this test' }
     $script:passed = 0
     function Assert-Equal($actual, $expected, [string]$name) {
         if ($actual -ne $expected) { throw "$name : expected $expected, got $actual" }
@@ -22,6 +30,14 @@ try {
         if ($token.Count -ne 1) { throw "Expected one command token: $name in $inputText" }
         Assert-Equal ($method.Invoke($null, [object[]]@($token[0].PSObject.BaseObject))) $expected "classification: $inputText / $name"
     }
+    function Test-RenderColor([string]$inputText, [string]$name, [string]$expected) {
+        $tokens=$null; $errors=$null
+        $null=[System.Management.Automation.Language.Parser]::ParseInput($inputText,[ref]$tokens,[ref]$errors)
+        $token=@($tokens | Where-Object { $_.Text -eq $name -and ($_.TokenFlags -band [System.Management.Automation.Language.TokenFlags]::CommandName) })
+        if ($token.Count -ne 1) { throw "Expected one command token: $name in $inputText" }
+        Assert-Equal ($renderer.Invoke($instance, [object[]]@($token[0].PSObject.BaseObject))) $expected "render color: $inputText / $name"
+    }
+    Assert-Equal ([string](Get-Module PSReadLine).Version) '2.4.5' 'module version'
     $env:PATHEXT='.COM;.EXE;.BAT;.CMD'
     $null=$type::SetSemanticCommandNames([string[]]@('Get-Process','get-process','whoami.exe','ls','Select-Object','test-function','bad name'))
     Assert-Equal ($type::SemanticCommandCount()) 6 'unique names and executable stem'
@@ -35,6 +51,10 @@ try {
     Test-Token 'Get-Process | Select-Object' 'Select-Object' $false
     Test-Token 'Get-Process | zznotacommand918273' 'zznotacommand918273' $true
     Test-Token '.\example.ps1' '.\example.ps1' $false
+    Test-RenderColor 'whoami' 'whoami' $commandColor
+    Test-RenderColor 'whoamiaaaaa' 'whoamiaaaaa' $errorColor
+    Test-RenderColor 'Get-Process | zznotacommand918273' 'zznotacommand918273' $errorColor
+    Test-RenderColor '.\example.ps1' '.\example.ps1' $commandColor
     $null=$type::SetSemanticCommandNames([string[]]@('new-function'))
     Assert-Equal ($type::IsSemanticCommandKnown('ls')) $false 'replace snapshot'
     Test-Token 'new-function' 'new-function' $false
