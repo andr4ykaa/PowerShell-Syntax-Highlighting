@@ -26,28 +26,19 @@ try {
         Set-PSReadLineKeyHandler -Key UpArrow -Function HistorySearchBackward
         Set-PSReadLineKeyHandler -Key DownArrow -Function HistorySearchForward
         Set-PSReadLineKeyHandler -Chord Ctrl+r -Function ReverseSearchHistory
-        $global:SemanticRefreshAt = [datetime]::MinValue
+        $global:PshlCacheState = New-PshlCacheState -Settings $global:PshlSettings
         function global:Update-SemanticCommandCache {
-            $names = [string[]]@(Get-Command -Name '*' -CommandType All -ErrorAction SilentlyContinue | ForEach-Object Name)
-            $specs = [string[]]@()
-            # Never keep stale parameter verdicts if discovery fails.
-            try {
-                if ($global:PshlSettings.validateParameters) { $specs = [string[]]@(Get-PshlStaticParameterSpecs) }
-            } catch { $specs = [string[]]@() }
-            $null = [Microsoft.PowerShell.PSConsoleReadLine]::SetSemanticParameterNames($specs)
-            if ($names.Count -eq 0) {
-                $global:SemanticRefreshAt = [datetime]::UtcNow.AddSeconds($global:PshlSettings.refreshSeconds)
-                return [Microsoft.PowerShell.PSConsoleReadLine]::SemanticCommandCount()
-            }
-            $count = [Microsoft.PowerShell.PSConsoleReadLine]::SetSemanticCommandNames($names)
-            $global:SemanticRefreshAt = [datetime]::UtcNow.AddSeconds($global:PshlSettings.refreshSeconds)
-            return $count
+            Update-PshlCache -State $global:PshlCacheState -Force
+        }
+        function global:Get-SemanticCacheStatus {
+            Get-PshlCacheStatus -State $global:PshlCacheState
         }
         function global:prompt {
             $ok = $?
-            if ([datetime]::UtcNow -ge $global:SemanticRefreshAt) {
-                try { $null = Update-SemanticCommandCache } catch { $global:SemanticRefreshAt = [datetime]::UtcNow.AddSeconds($global:PshlSettings.refreshSeconds) }
-            }
+            # Cheap gate before entering discovery or constructing a new snapshot.
+            if ([datetime]::UtcNow -ge $global:PshlCacheState.NextCheckUtc) {
+                $null = Update-PshlCache -State $global:PshlCacheState
+            } else { $global:PshlCacheState.FastSkips++ }
             $p = $PWD.Path
             if ($p -eq $HOME) { $p = '~' } elseif ($p.StartsWith($HOME + '\',[StringComparison]::OrdinalIgnoreCase)) { $p = '~' + $p.Substring($HOME.Length) }
             $color = if ($ok) {'Green'} else {'Red'}
@@ -55,7 +46,7 @@ try {
             Write-Host " $p" -ForegroundColor Cyan -NoNewline
             return ' '
         }
-        $count = Update-SemanticCommandCache
+        $count = Update-PshlCache -State $global:PshlCacheState
         if ($count -eq 0) { Write-Warning 'Empty command snapshot; semantic coloring disabled.' }
         } catch { Write-Error -ErrorAction Continue $_; exit 1 }
     }

@@ -142,22 +142,123 @@ try {
             Assert-Equal (@($specs -like 'pshltestalias|*').Count) 0 'alias to shadowed target excluded'
         } finally { Remove-Item Function:\Get-Process -ErrorAction SilentlyContinue }
     } finally { Remove-Item Alias:\pshltestalias,Alias:\pshltestchain,Alias:\pshltestdynamic -ErrorAction SilentlyContinue }
+    # Performance cache regressions use the same helper as the interactive prompt.
+    $settings = @{ refreshSeconds=15; fullRefreshSeconds=120; validateParameters=$true }
+    $state = New-PshlCacheState -Settings $settings
+    $null = Update-PshlCache -State $state
+    Assert-Equal $state.Initialized $true 'cache initialized'
+    Assert-Equal ($state.Failures) 0 'initial cache discovery succeeded'
+    Assert-Equal ($type::IsSemanticCommandKnown('Get-Process')) $true 'initial command snapshot populated'
+    Assert-Equal ($state.Memo.ContainsKey('Get-Process')) $true 'static cmdlet memo populated'
+    $null = Update-PshlCache -State $state
+    Assert-Equal $state.FastSkips 1 'not-due refresh bypasses discovery'
+    # Allow for modules loaded during initial discovery, then verify stable checks.
+    $null = Update-PshlCache -State $state -CheckNow
+    $fullBefore = $state.FullRefreshes; $metaBefore = $state.MetadataRefreshes; $hitsBefore = $state.Hits
+    $null = Update-PshlCache -State $state -CheckNow
+    Assert-Equal $state.FullRefreshes $fullBefore 'unchanged check skips full scan'
+    Assert-Equal $state.MetadataRefreshes $metaBefore 'unchanged check skips metadata build'
+    Assert-Equal $state.Hits ($hitsBefore+1) 'unchanged check counted'
+    $memoBefore = $state.Memo['Get-Process']
+    Set-Alias -Name pshlcachealias -Value Get-Process -Scope Global
+    try {
+        $null = Update-PshlCache -State $state -CheckNow
+        Assert-Equal ($type::IsSemanticCommandKnown('pshlcachealias')) $true 'new alias enters command cache'
+        Test-ParameterColor 'pshlcachealias -NoSuchParameter' '-NoSuchParameter' $errorColor
+        Assert-Equal ([object]::ReferenceEquals($memoBefore,$state.Memo['Get-Process'])) $true 'unchanged cmdlet metadata reused'
+        $fullBefore = $state.FullRefreshes; $metaBefore = $state.MetadataRefreshes
+        Set-Alias -Name pshlcachealias -Value Get-Content -Scope Global
+        $null = Update-PshlCache -State $state -CheckNow
+        Assert-Equal $state.FullRefreshes $fullBefore 'alias retarget avoids full scan'
+        Assert-Equal $state.MetadataRefreshes ($metaBefore+1) 'alias retarget invalidates metadata'
+        Test-ParameterColor 'pshlcachealias -NoSuchParameter' '-NoSuchParameter' $parameterColor
+        Set-Alias -Name pshlcachealias -Value Get-Process -Scope Global
+        $null = Update-PshlCache -State $state -CheckNow
+        function global:Get-Process { param([switch]$NoSuchParameter) }
+        try {
+            $null = Update-PshlCache -State $state -CheckNow
+            Test-ParameterColor 'pshlcachealias -NoSuchParameter' '-NoSuchParameter' $parameterColor
+            Assert-Equal ($state.Memo.ContainsKey('Get-Process')) $false 'shadowed memo pruned'
+        } finally { Remove-Item Function:\Get-Process -ErrorAction SilentlyContinue }
+        $null = Update-PshlCache -State $state -CheckNow
+        Test-ParameterColor 'pshlcachealias -NoSuchParameter' '-NoSuchParameter' $errorColor
+    } finally { Remove-Item Alias:\pshlcachealias -ErrorAction SilentlyContinue }
+    $null = Update-PshlCache -State $state -CheckNow
+    Assert-Equal ($type::IsSemanticCommandKnown('pshlcachealias')) $false 'removed alias leaves cache'
+    function global:pshlcachefunction { 'test' }
+    try {
+        $null = Update-PshlCache -State $state -CheckNow
+        Assert-Equal ($type::IsSemanticCommandKnown('pshlcachefunction')) $true 'new function enters cache'
+    } finally { Remove-Item Function:\pshlcachefunction -ErrorAction SilentlyContinue }
+    $null = Update-PshlCache -State $state -CheckNow
+    Assert-Equal ($type::IsSemanticCommandKnown('pshlcachefunction')) $false 'removed function leaves cache'
+    $oldPath = $env:PATH
+    try {
+        $env:PATH = $oldPath + ';' + $PSHOME
+        $fullBefore = $state.FullRefreshes
+        $null = Update-PshlCache -State $state -CheckNow
+        Assert-Equal $state.FullRefreshes ($fullBefore+1) 'PATH change invalidates command cache'
+        Assert-Equal $state.LastReason 'environment' 'PATH invalidation reason'
+    } finally { $env:PATH = $oldPath }
+    $null = Update-PshlCache -State $state -CheckNow
+    $state.LastFullUtc = [datetime]::UtcNow.AddSeconds(-121)
+    $fullBefore = $state.FullRefreshes
+    $null = Update-PshlCache -State $state -CheckNow
+    Assert-Equal $state.FullRefreshes ($fullBefore+1) 'periodic full discovery'
+    $fullBefore = $state.FullRefreshes
+    $null = Update-PshlCache -State $state -Force
+    Assert-Equal $state.FullRefreshes ($fullBefore+1) 'manual force bypasses gate'
+    Assert-Equal $state.LastReason 'forced' 'manual force reason'
+    # New files in an unchanged PATH are discovered by the periodic scan.
+    $probeDir = Join-Path ([IO.Path]::GetTempPath()) ('pshl-path-test-' + [guid]::NewGuid().ToString('N'))
+    $oldPath = $env:PATH
+    try {
+        $null = [IO.Directory]::CreateDirectory($probeDir)
+        $env:PATH = $oldPath + ';' + $probeDir
+        $null = Update-PshlCache -State $state -CheckNow
+        Assert-Equal ($type::IsSemanticCommandKnown('pshlpathprobe918273')) $false 'external probe initially absent'
+        $probe = Join-Path $probeDir 'pshlpathprobe918273.cmd'
+        [IO.File]::WriteAllText($probe, '@exit /b 0')
+        $state.LastFullUtc = [datetime]::UtcNow.AddSeconds(-121)
+        $null = Update-PshlCache -State $state -CheckNow
+        Assert-Equal ($type::IsSemanticCommandKnown('pshlpathprobe918273')) $true 'periodic scan discovers new executable'
+        [IO.File]::Delete($probe)
+        $state.LastFullUtc = [datetime]::UtcNow.AddSeconds(-121)
+        $null = Update-PshlCache -State $state -CheckNow
+        Assert-Equal ($type::IsSemanticCommandKnown('pshlpathprobe918273')) $false 'periodic scan removes missing executable'
+    } finally { $env:PATH = $oldPath; if ([IO.Directory]::Exists($probeDir)) { [IO.Directory]::Delete($probeDir,$true) } }
+    $null = Update-PshlCache -State $state -CheckNow
+    $settings.validateParameters = $false
+    $null = Update-PshlCache -State $state -CheckNow
+    Assert-Equal ($type::SemanticParameterCommandCount()) 0 'validation disabled clears snapshot'
+    Assert-Equal $state.Memo.Count 0 'validation disabled clears memo'
+    $settings.validateParameters = $true
+    $null = Update-PshlCache -State $state -CheckNow
+    Assert-Equal ($state.Memo.ContainsKey('Get-Process')) $true 'validation restored'
+    $status = Get-PshlCacheStatus -State $state
+    Assert-Equal $status.failures 0 'cache diagnostics report no failures'
+    Assert-Equal $status.parameterCommandNames ($type::SemanticParameterCommandCount()) 'cache diagnostics reflect renderer'
     $configPath=Join-Path ([IO.Path]::GetTempPath()) ('pshl-config-test-' + [guid]::NewGuid().ToString('N') + '.json')
     try {
         $settings=Read-PshlSettings -Path $configPath
         Assert-Equal $settings.commandColor 'Green' 'default color'
         Assert-Equal $settings.ambiguousParameterColor 'Yellow' 'default ambiguous color'
+        Assert-Equal $settings.fullRefreshSeconds 120 'default full refresh interval'
         Assert-Equal $settings.validateParameters $true 'default validation enabled'
-        '{"commandColor":"Yellow","ambiguousParameterColor":"Magenta","refreshSeconds":30,"validateParameters":false}' | Set-Content -LiteralPath $configPath -Encoding ASCII
+        '{"commandColor":"Yellow","ambiguousParameterColor":"Magenta","refreshSeconds":30,"fullRefreshSeconds":240,"validateParameters":false}' | Set-Content -LiteralPath $configPath -Encoding ASCII
         $settings=Read-PshlSettings -Path $configPath
         Assert-Equal $settings.commandColor 'Yellow' 'custom command color'
         Assert-Equal $settings.ambiguousParameterColor 'Magenta' 'custom ambiguous color'
         Assert-Equal $settings.refreshSeconds 30 'custom refresh interval'
+        Assert-Equal $settings.fullRefreshSeconds 240 'custom full refresh interval'
         Assert-Equal $settings.validateParameters $false 'validation disabled by configuration'
         Assert-Equal $settings.errorColor 'Red' 'partial configuration inherits defaults'
         '{"commandColor":"not-a-color","refreshSeconds":0}' | Set-Content -LiteralPath $configPath -Encoding ASCII
         $settings=Read-PshlSettings -Path $configPath
         Assert-Equal $settings.refreshSeconds 15 'invalid settings fall back to defaults'
+        '{"fullRefreshSeconds":0}' | Set-Content -LiteralPath $configPath -Encoding ASCII
+        $settings=Read-PshlSettings -Path $configPath
+        Assert-Equal $settings.fullRefreshSeconds 120 'invalid full refresh interval falls back'
     } finally { Remove-Item -LiteralPath $configPath -Force -ErrorAction SilentlyContinue }
     Write-Host "$script:passed checks passed"
     exit 0

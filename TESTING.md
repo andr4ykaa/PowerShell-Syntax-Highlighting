@@ -14,7 +14,7 @@ $root=Join-Path $env:TEMP ('pshl-v05-'+[guid]::NewGuid().ToString('N')); pwsh -N
 powershell.exe -NoProfile -NonInteractive -File .\tests\Test-Semantic.ps1 -Root $root; if ($LASTEXITCODE -eq 0) { pwsh -NoProfile -NonInteractive -File .\tests\Test-Semantic.ps1 -Root $root }
 ```
 
-V0.5.1 passed 45 checks per edition. V0.5.2 adds regression checks for ambiguity, aliases and metadata discovery. These cover the cache, actual parser tokens, module version and the actual GetTokenColor method, but not terminal pixels or the full upstream test suite.
+V0.5.1 passed 45 checks per edition and V0.5.2 passed 65. V0.5.3 expects 101 checks per edition (36 additional cache regressions). These cover the cache, actual parser tokens, module version and the actual GetTokenColor method, but not terminal pixels or the full upstream test suite.
 
 ## Interactive smoke tests
 
@@ -74,3 +74,14 @@ In both isolated shells type these examples without executing them: `Get-Process
 Type `gps -Name`, `gps -NoSuchParameter`, `Get-Service -Name`, `Get-Process -In`, and `git -NoSuchParameter` without executing them. Verify exact names, aliases, ambiguous prefixes and neutral native flags. `Get-Content` and provider-sensitive aliases remain neutral when dynamic metadata is unsupported. Check the coverage count before and after importing a standard module. Test a shadowed alias or cmdlet and refresh the cache.
 
 Run `pwsh -NoProfile -NonInteractive -File .\tests\Measure-Semantic.ps1 -Root $root` and repeat in Windows PowerShell 5.1. The benchmark reports metadata collection, snapshot construction, and AST classification (including reflection overhead, excluding parsing and console rendering). Values are observations, not hard CI latency gates.
+
+
+## V0.5.3 cache acceptance
+
+Run the usual semantic and installer suites on both editions. The semantic suite adds cache initialization, bypass, stable inventory, alias retarget, shadowing, function addition/removal, PATH changes, periodic executable discovery/removal, forced refresh, validation toggling, configuration and diagnostics. The temporary `.cmd` probe is never executed.
+
+Run `tests/Measure-Semantic.ps1 -Root $root` on both editions. Defaults: 10 full-refresh samples, 10,000 AST analyses and prompt gate measurements, and 1,000 AST warm-up iterations. Previous V0.5.2 component timings are retained for comparison. `initialRefresh_ms` includes the first complete cache helper call after the component benchmark (not a cold shell startup); `forcedRefresh_ms` measures the real forced update; `unchangedDueCheck_ms` measures inventory discovery and the no-rebuild branch; `promptGate_us` measures the same deadline/counter logic used before invoking the helper, not the full host rendering of the prompt. The benchmark fails if the supposedly unchanged environment actually invalidates either snapshot. With only 10 refresh samples, P95 is effectively the maximum sample; do not overinterpret it.
+
+Inside each isolated interactive shell, run `Get-SemanticCacheStatus`, issue several commands, and inspect the status again after at least `refreshSeconds` seconds. `skipped` and `unchangedChecks` should increase; `fullRefreshes` should not increase until a genuine invalidation or periodic full scan. Run `Update-SemanticCommandCache` to verify forced refresh. To measure a due prompt including host output, set `$global:PshlCacheState.NextCheckUtc=[datetime]::MinValue` and run `Measure-Command { $null=prompt }` in the same input line. Repeat after warming up; compare a not-due prompt, and report any visible stalls. Do not equate this synthetic invocation with keystroke latency.
+
+Default fast check: 15 s, full scan: 120 s. A file added to an unchanged PATH is discovered on the next periodic scan (or manual refresh), not immediately. Keep full scans on the active runspace to preserve scope correctness. Targets (not verified): unchanged due check P95 <= 10 ms, AST classification P95 <= 25 us; prompt gate P95 <= 5 ms. If targets fail, report the measured results rather than claiming success.
