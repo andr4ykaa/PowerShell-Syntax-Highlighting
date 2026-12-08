@@ -26,7 +26,7 @@ try {
         Set-PSReadLineKeyHandler -Key UpArrow -Function HistorySearchBackward
         Set-PSReadLineKeyHandler -Key DownArrow -Function HistorySearchForward
         Set-PSReadLineKeyHandler -Chord Ctrl+r -Function ReverseSearchHistory
-        $global:PshlCacheState = New-PshlCacheState -Settings $global:PshlSettings
+        $global:PshlCacheState = New-PshlCacheState -Settings $global:PshlSettings -AsyncDiscovery
         function global:Update-SemanticCommandCache {
             Update-PshlCache -State $global:PshlCacheState -Force
         }
@@ -36,7 +36,7 @@ try {
         function global:prompt {
             $ok = $?
             # Cheap gate before entering discovery or constructing a new snapshot.
-            if ([datetime]::UtcNow -ge $global:PshlCacheState.NextCheckUtc) {
+            if ([datetime]::UtcNow -ge $global:PshlCacheState.NextCheckUtc -or ($global:PshlCacheState.Worker -and $global:PshlCacheState.Worker.Handle.IsCompleted)) {
                 $null = Update-PshlCache -State $global:PshlCacheState
             } else { $global:PshlCacheState.FastSkips++ }
             $p = $PWD.Path
@@ -47,7 +47,7 @@ try {
             return ' '
         }
         $count = Update-PshlCache -State $global:PshlCacheState
-        if ($count -eq 0) { Write-Warning 'Empty command snapshot; semantic coloring disabled.' }
+        if (!$global:PshlCacheState.Initialized) { Write-Warning ('Semantic cache initialization failed: ' + $global:PshlCacheState.LastError) }
         } catch { Write-Error -ErrorAction Continue $_; exit 1 }
     }
     $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($cmd.ToString()))
