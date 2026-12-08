@@ -1,0 +1,45 @@
+param([Parameter(Mandatory=$true)][string]$Root)
+$ErrorActionPreference = 'Stop'
+try {
+    $builds = @(Get-ChildItem -LiteralPath $Root -Directory -Filter 'build-*')
+    if ($builds.Count -ne 1) { throw 'Use a fresh build root containing exactly one build.' }
+    $manifest = Join-Path $builds[0].FullName 'modules\PSReadLine\PSReadLine.psd1'
+    Import-Module $manifest -ErrorAction Stop
+    $type = [Microsoft.PowerShell.PSConsoleReadLine]
+    if (!$type.Assembly.Location.StartsWith($builds[0].FullName + '\', [StringComparison]::OrdinalIgnoreCase)) { throw 'Wrong PSReadLine assembly' }
+    $method = $type.GetMethod('IsUnknownSnapshotCommand', [Reflection.BindingFlags]'NonPublic,Static')
+    if (!$method) { throw 'Semantic renderer predicate missing' }
+    $script:passed = 0
+    function Assert-Equal($actual, $expected, [string]$name) {
+        if ($actual -ne $expected) { throw "$name : expected $expected, got $actual" }
+        $script:passed++
+        Write-Host "PASS $name"
+    }
+    function Test-Token([string]$inputText, [string]$name, [bool]$expected) {
+        $tokens=$null; $errors=$null
+        $null=[System.Management.Automation.Language.Parser]::ParseInput($inputText,[ref]$tokens,[ref]$errors)
+        $token=@($tokens | Where-Object { $_.Text -eq $name -and ($_.TokenFlags -band [System.Management.Automation.Language.TokenFlags]::CommandName) })
+        if ($token.Count -ne 1) { throw "Expected one command token: $name in $inputText" }
+        Assert-Equal ($method.Invoke($null, [object[]]@($token[0].PSObject.BaseObject))) $expected "classification: $inputText / $name"
+    }
+    $env:PATHEXT='.COM;.EXE;.BAT;.CMD'
+    $null=$type::SetSemanticCommandNames([string[]]@('Get-Process','get-process','whoami.exe','ls','Select-Object','test-function','bad name'))
+    Assert-Equal ($type::SemanticCommandCount()) 6 'unique names and executable stem'
+    Assert-Equal ($type::IsSemanticCommandKnown('WHOAMI')) $true 'case-insensitive executable stem'
+    Assert-Equal ($type::IsSemanticCommandKnown('bad name')) $false 'reject unsupported name'
+    Test-Token 'whoami' 'whoami' $false
+    Test-Token 'whoamiaaaaa' 'whoamiaaaaa' $true
+    Test-Token 'Get-Process' 'Get-Process' $false
+    Test-Token 'ls' 'ls' $false
+    Test-Token 'test-function' 'test-function' $false
+    Test-Token 'Get-Process | Select-Object' 'Select-Object' $false
+    Test-Token 'Get-Process | zznotacommand918273' 'zznotacommand918273' $true
+    Test-Token '.\example.ps1' '.\example.ps1' $false
+    $null=$type::SetSemanticCommandNames([string[]]@('new-function'))
+    Assert-Equal ($type::IsSemanticCommandKnown('ls')) $false 'replace snapshot'
+    Test-Token 'new-function' 'new-function' $false
+    $null=$type::SetSemanticCommandNames([string[]]@())
+    Test-Token 'unknown' 'unknown' $false
+    Write-Host "$script:passed checks passed"
+    exit 0
+} catch { Write-Error -ErrorAction Continue $_; exit 1 }

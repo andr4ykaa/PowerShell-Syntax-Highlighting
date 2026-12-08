@@ -40,10 +40,10 @@ namespace Microsoft.PowerShell
             return snapshot != null && snapshot.Contains(name);
         }
 
-        private bool IsUnknownSnapshotCommand(Token token)
+        private static bool IsUnknownSnapshotCommand(Token token)
         {
             var snapshot = _semanticSnapshotV2;
-            string name = token.Text;
+            string name = token == null ? null : token.Text;
             return snapshot != null && snapshot.Count > 0 && !string.IsNullOrEmpty(name) && SemanticNameV2.IsMatch(name) && !snapshot.Contains(name);
         }
     }

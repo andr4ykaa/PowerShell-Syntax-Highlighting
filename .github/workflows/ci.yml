@@ -1,0 +1,39 @@
+name: Build and tests
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Install build dependency
+        shell: powershell
+        run: Install-Module InvokeBuild -Scope CurrentUser -Force -ErrorAction Stop
+      - name: Build patched PSReadLine
+        shell: powershell
+        run: .\Build.ps1 -Root "$env:RUNNER_TEMP\pshl-ci"
+      - name: Run semantic checks
+        shell: powershell
+        run: .\tests\Test-Semantic.ps1 -Root "$env:RUNNER_TEMP\pshl-ci"
+      - name: Package tested module
+        shell: powershell
+        run: |
+          $build = Get-ChildItem "$env:RUNNER_TEMP\pshl-ci" -Directory -Filter 'build-*' | Select-Object -First 1
+          $out = Join-Path $env:RUNNER_TEMP 'pshl-artifact'
+          New-Item -ItemType Directory -Path $out -Force | Out-Null
+          Compress-Archive -Path "$($build.FullName)\modules\PSReadLine" -DestinationPath "$out\PSReadLine.zip"
+          $hash = (Get-FileHash "$out\PSReadLine.zip" -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  PSReadLine.zip" | Set-Content "$out\SHA256SUMS.txt" -Encoding ASCII
+      - uses: actions/upload-artifact@v4
+        with:
+          name: psreadline-semantic-net462
+          path: ${{ runner.temp }}/pshl-artifact/*
+          if-no-files-found: error
