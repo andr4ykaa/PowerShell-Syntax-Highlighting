@@ -2,7 +2,7 @@
 
 [![Build and tests](https://github.com/andr4ykaa/PowerShell-Syntax-Highlighting/actions/workflows/ci.yml/badge.svg)](https://github.com/andr4ykaa/PowerShell-Syntax-Highlighting/actions/workflows/ci.yml) [![VirusTotal](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fandr4ykaa%2FPowerShell-Syntax-Highlighting%2Fbadges%2Fvirustotal.json)](https://github.com/andr4ykaa/PowerShell-Syntax-Highlighting/blob/badges/virustotal.md) [![PowerShell](https://img.shields.io/badge/PowerShell-5.1%20%7C%207.3%2B-5391FE?logo=powershell&logoColor=white)](https://learn.microsoft.com/powershell/) [![License](https://img.shields.io/badge/License-BSD--2--Clause-blue)](LICENSE) [![Release](https://img.shields.io/github/v/release/andr4ykaa/PowerShell-Syntax-Highlighting?include_prereleases)](https://github.com/andr4ykaa/PowerShell-Syntax-Highlighting/releases)
 
-**Latest published release: v0.4.0-alpha. V0.5 parameter validation and configuration are under development.**
+**Latest published release: v0.4.0-alpha. V0.5.3 cache optimization is under development.**
 
 Zsh-style command validation for Windows PowerShell. A small source patch for PSReadLine that highlights unknown command names in red while you type, before pressing Enter.
 
@@ -17,7 +17,7 @@ Get-Process              # known cmdlet: green
 - Case-insensitive command-name lookup using a cached C# HashSet.
 - Detects simple names of cmdlets, aliases, functions and external applications discovered by PowerShell.
 - Preserves PSReadLine's normal syntax highlighting, completion and history predictions.
-- Refreshes the command snapshot between commands (at most once per 15 seconds by default); manual refresh is also available.
+- Checks imported command and alias changes between commands (every 15 seconds by default), with a separate 120-second full-discovery interval and manual refresh.
 - Isolated build and launcher: does not replace the installed PSReadLine or edit your existing profile.
 
 ## Install from a release (v0.4 package format)
@@ -44,9 +44,17 @@ No administrator permissions, profile changes or system module replacements are 
 
 ## Experimental V0.5 settings and parameter highlighting
 
-The development build reads `%LOCALAPPDATA%\PowerShell-Syntax-Highlighting.config.json` at startup. Copy `config.example.json` to that path to customize colors, the 1–300 second cache refresh interval and parameter validation. Missing fields use defaults; invalid settings cause a warning and revert to defaults. ConsoleColor names are supported. Settings are outside the install directory and survive uninstallation. Restart the isolated shell after editing the file.
+The development build reads `%LOCALAPPDATA%\PowerShell-Syntax-Highlighting.config.json` at startup. Copy `config.example.json` to that path to customize colors, the 1–300 second inventory check interval, 1–3600 second full-discovery interval and parameter validation. Missing fields use defaults; invalid settings cause a warning and revert to defaults. ConsoleColor names are supported. Settings are outside the install directory and survive uninstallation. Restart the isolated shell after editing the file.
 
 V0.5.2 discovers imported, unshadowed compiled cmdlets from the built-in PowerShell Core, Management, Utility, Security, Diagnostics and Host modules; it no longer uses a fixed cmdlet list. Simple aliases and alias chains inherit metadata only if the target is unambiguous and eligible. Dynamic-parameter cmdlets and aliases to them, functions, native flags, qualified commands and unsupported metadata are left neutral. No additional module imports are requested by metadata discovery. Exact parameter names and aliases take precedence over prefixes; duplicate spellings of the same parameter do not cause ambiguity. Unknown names use ErrorColor, potentially ambiguous prefixes use `ambiguousParameterColor` (Yellow by default). A unique formal match takes precedence over common parameters where appropriate. This is not a full binder: parameter sets, values, nested scripts, splatting, multi-statement input and qualified names are not validated. Metadata can be stale until the next refresh. No command execution or filesystem access is added to the renderer. The reported coverage includes eligible aliases, not just unique cmdlets. V0.5.2 is a development candidate, not a published release.
+
+## V0.5.3 cache refresh
+
+The prompt first checks a UTC deadline. Before the deadline it skips discovery. On a due check it inventories already-imported commands, alias targets and module identities in the active runspace; unchanged inventories do not rebuild either C# snapshot. Changes in imported command names, PATH, PATHEXT or PSModulePath trigger full discovery. Alias retargeting and other metadata-only changes rebuild parameter metadata without a full command scan. Static cmdlet parameter rows are memoized by command name, implementing type and module path, then pruned when no longer eligible. Aliases are resolved from the current inventory, not from stale cached alias targets.
+
+`fullRefreshSeconds` (default 120) bounds how often a full scan is attempted to detect new or removed executables and available modules that do not change the environment strings. It is checked at the next due inventory check and only when a prompt is reached; it is not a wall-clock freshness guarantee. New commands can remain stale until that check. `Update-SemanticCommandCache` forces a full scan and discards memoized metadata. `Get-SemanticCacheStatus` reports refresh counts, fast skips, unchanged checks, cache size, last timings, reason and errors. A discovery exception clears semantic snapshots and retries on a later check rather than retaining stale verdicts.
+
+Full discovery and due inventory checks remain synchronous in the prompt. No background runspace, filesystem scanning in the renderer, or changes to the AST classifier are introduced. A rare full refresh can still delay the prompt; this change reduces its frequency, not its worst-case cost. Performance targets are measured separately for the prompt gate, unchanged due check, forced refresh and AST classification. See TESTING.md. V0.5.3 is not yet a published or verified release.
 
 ## Build and run
 
