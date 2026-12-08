@@ -16,6 +16,7 @@ try {
     & $installer -Root $root
     Assert-True (Test-Path -LiteralPath (Join-Path $root 'Start.ps1') -PathType Leaf) 'launcher installed'
     Assert-True (Test-Path -LiteralPath (Join-Path $root 'modules\PSReadLine\Microsoft.PowerShell.PSReadLine.dll') -PathType Leaf) 'module installed'
+    Assert-True (Test-Path -LiteralPath (Join-Path $root 'modules\PSReadLine\SemanticSettings.ps1') -PathType Leaf) 'settings helper installed'
     $blocked = $false
     try { & $installer -Root $root } catch { $blocked = $_.Exception.Message -like '*Destination already exists*' }
     Assert-True $blocked 'existing installation protected'
@@ -23,5 +24,5 @@ try {
     Assert-True (Test-Path -LiteralPath $root) 'uninstall WhatIf preserves installation'
     & (Join-Path $root 'Uninstall.ps1') -Confirm:$false
     Assert-True (!(Test-Path -LiteralPath $root)) 'installation removed'
-    Write-Host '6 installer checks passed'
+    Write-Host '7 installer checks passed'
 } finally { if (Test-Path -LiteralPath $work) { [IO.Directory]::Delete($work,$true) } }
