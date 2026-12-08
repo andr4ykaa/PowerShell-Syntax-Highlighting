@@ -16,7 +16,7 @@ $render = Join-Path $source 'PSReadLine\Render.cs'
 $code = [IO.File]::ReadAllText($render)
 $pattern = '(?s)(if\s*\(\(token\.TokenFlags\s*&\s*TokenFlags\.CommandName\)\s*!=\s*0\)\s*\{\s*)return\s+_options\._commandColor;'
 if ([regex]::Matches($code,$pattern).Count -ne 1) { throw 'Unexpected Render.cs command-color branch' }
-[IO.File]::WriteAllText($render,[regex]::Replace($code,$pattern,'${1}return IsUnknownSnapshotCommand(token) ? _options._errorColor : _options._commandColor;'),[Text.UTF8Encoding]::new($false))
+[IO.File]::WriteAllText($render,[regex]::Replace($code,$pattern,'${1}return GetSemanticCommandColor(token);'),[Text.UTF8Encoding]::new($false))
 # Attach parameter classification to the existing parser and token-color method.
 $code = [IO.File]::ReadAllText($render)
 $parsePattern = '(?m)(^\s*_ast = Parser\.ParseInput\(text, out _tokens, out _parseErrors\);)'
@@ -38,6 +38,7 @@ $modules = Join-Path $stage 'modules'
 New-Item -ItemType Directory -Path $modules -Force | Out-Null
 Copy-Item $built (Join-Path $modules 'PSReadLine') -Recurse
 Copy-Item (Join-Path $PSScriptRoot 'scripts\SemanticSettings.ps1') (Join-Path $modules 'PSReadLine\SemanticSettings.ps1')
+Copy-Item (Join-Path $PSScriptRoot 'scripts\DiscoveryWorker.ps1') (Join-Path $modules 'PSReadLine\DiscoveryWorker.ps1')
 Copy-Item (Join-Path $PSScriptRoot 'scripts\Start.ps1') (Join-Path $stage 'Start.ps1')
 $entry = Join-Path $Root 'Start.ps1'
 [IO.File]::WriteAllText($entry,('& ' + "'" + (Join-Path $stage 'Start.ps1').Replace("'","''") + "'"),[Text.UTF8Encoding]::new($false))

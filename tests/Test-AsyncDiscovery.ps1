@@ -1,6 +1,6 @@
 param([Parameter(Mandatory=$true)][string]$Root)
 $ErrorActionPreference = 'Stop'
-$oldPath=$env:PATH; $oldModulePath=$env:PSModulePath; $oldPathExt=$env:PATHEXT
+$oldLocation=$ExecutionContext.SessionState.Path.CurrentFileSystemLocation.Path; $oldPath=$env:PATH; $oldModulePath=$env:PSModulePath; $oldPathExt=$env:PATHEXT
 $dir=Join-Path ([IO.Path]::GetTempPath()) ('pshl-async-'+[guid]::NewGuid().ToString('N'))
 $state=$null; $exitCode=0; $script:passed=0
 function Assert-Equal($actual,$expected,[string]$name) {
@@ -9,19 +9,19 @@ function Assert-Equal($actual,$expected,[string]$name) {
 }
 function Wait-Worker([hashtable]$State) {
     $until=[datetime]::UtcNow.AddSeconds(35)
-    while ($State.Worker -and !$State.Worker.Handle.IsCompleted) {
-        if ([datetime]::UtcNow -gt $until) {
-            $job=$State.Worker
-            Write-Host ('Worker timeout: invocation={0}; elapsed={1:F1}s' -f $job.PowerShell.InvocationStateInfo.State,([datetime]::UtcNow-$job.StartedUtc).TotalSeconds)
-            foreach ($message in $job.PowerShell.Streams.Verbose) { Write-Host $message.Message }
-            foreach ($record in $job.PowerShell.Streams.Error) { Write-Host ('Worker error: '+$record.ToString()) }
-            throw 'Discovery worker timeout.'
-        }
+    while ($State.Worker -and !$State.Worker.Process.HasExited) {
+        if ([datetime]::UtcNow -gt $until) { throw ('Discovery worker timeout; phase='+ (Get-PshlWorkerPhase $State.Worker)) }
         Start-Sleep -Milliseconds 30
     }
-    if ($State.Worker) {
-        foreach ($message in $State.Worker.PowerShell.Streams.Verbose) { Write-Host $message.Message }
-    }
+    if ($State.Worker) { Write-Host ('worker phase: '+(Get-PshlWorkerPhase $State.Worker)) }
+}
+function Get-CommandTokenColor([string]$Name) {
+    $t=$null; $e=$null
+    $null=[System.Management.Automation.Language.Parser]::ParseInput($Name,[ref]$t,[ref]$e)
+    $token=@($t | Where-Object { $_.TokenFlags -band [System.Management.Automation.Language.TokenFlags]::CommandName })[0]
+    $renderer=$type.GetMethod('GetTokenColor',[Reflection.BindingFlags]'NonPublic,Instance')
+    $instance=$type.GetField('_singleton',[Reflection.BindingFlags]'NonPublic,Static').GetValue($null)
+    return $renderer.Invoke($instance,[object[]]@($token.PSObject.BaseObject))
 }
 function Complete-Catalog([hashtable]$State) {
     $until=[datetime]::UtcNow.AddSeconds(45)
@@ -69,7 +69,9 @@ try {
     $null=Update-PshlCache -State $state
     Assert-Equal $state.WorkerStarts 1 'initial worker scheduled'
     Assert-Equal $state.CatalogReady $false 'initial publication deferred'
-    Assert-Equal ($type::SemanticCommandCount()) 0 'no false unknown verdict before complete catalog'
+    Assert-Equal ($type::IsSemanticCommandKnown('Get-Process')) $true 'main command present before complete catalog'
+    Assert-Equal (Get-CommandTokenColor 'Get-Process') ($type::GetOptions().CommandColor) 'known command colored before completion'
+    Assert-Equal (Get-CommandTokenColor 'pshlunknown918273') ($type::GetOptions().DefaultTokenColor) 'unknown stays neutral before completion'
     Complete-Catalog $state
     Assert-Equal ($type::IsSemanticCommandKnown('pshlasyncfirst918273')) $true 'external command discovered'
     Assert-Equal ($type::IsSemanticCommandKnown('pshlasyncscript918273.ps1')) $true 'external PowerShell script discovered'
@@ -77,7 +79,24 @@ try {
     Assert-Equal ([IO.File]::Exists($marker)) $false 'module not imported during discovery'
     Assert-Equal ($type::IsSemanticCommandKnown('Get-Process')) $true 'main-runspace cmdlet preserved'
     Assert-Equal ($type::SemanticParameterCommandCount() -gt 0) $true 'parameter snapshot present'
-    $starts=$state.WorkerStarts
+    Assert-Equal (Get-CommandTokenColor 'pshlunknown918273') ($type::GetOptions().ErrorColor) 'unknown red after complete catalog'
+    # The requested cwd does not exist. Absolute search roots must still work.
+    $missing=Join-Path $dir 'nonexistent-cwd'
+    Start-PshlDiscoveryWorker -State $state -Location $missing -Key $state.DiscoveryKey
+    Complete-Catalog $state
+    Assert-Equal $state.CatalogReady $true 'absolute scan succeeds with missing requested cwd'
+    Assert-Equal ($type::IsSemanticCommandKnown('pshlasyncfirst918273')) $true 'missing cwd retains external discovery'
+    $starts=$state.WorkerStarts; $key=$state.DiscoveryKey
+    Microsoft.PowerShell.Management\Set-Location -LiteralPath $b
+    $null=Update-PshlCache -State $state -CheckNow
+    Assert-Equal $state.DiscoveryKey $key 'absolute search roots ignore cd'
+    Assert-Equal $state.WorkerStarts $starts 'cd does not rescan absolute search roots'
+    Assert-Equal $state.CatalogReady $true 'cd preserves catalog'
+    Assert-Equal ($type::IsSemanticCommandKnown('pshlasyncfirst918273')) $true 'cd preserves external names'
+    $env:PATH=$a+';.'
+    Assert-Equal ((Get-PshlDiscoveryKey -Location $a) -cne (Get-PshlDiscoveryKey -Location $b)) $true 'relative search roots include cwd'
+    $env:PATH=$a
+    Microsoft.PowerShell.Management\Set-Location -LiteralPath $oldLocation
     function global:pshlasyncfunction918273 { 'test' }
     $null=Update-PshlCache -State $state -CheckNow
     Assert-Equal ($type::IsSemanticCommandKnown('pshlasyncfunction918273')) $true 'main-runspace function published'
@@ -91,6 +110,8 @@ try {
     $null=Update-PshlCache -State $state -CheckNow
     Assert-Equal ($state.WorkerDiscards -ge 1) $true 'superseded worker discarded'
     Assert-Equal ($type::IsSemanticCommandKnown('pshlasyncfirst918273')) $false 'old PATH snapshot invalidated'
+    Assert-Equal ($type::IsSemanticCommandKnown('Get-Process')) $true 'PATH invalidation keeps main commands'
+    Assert-Equal (Get-CommandTokenColor 'pshlunknown918273') ($type::GetOptions().DefaultTokenColor) 'PATH invalidation keeps misses neutral'
     Complete-Catalog $state
     Assert-Equal ($type::IsSemanticCommandKnown('pshlasyncsecond918273')) $true 'new PATH snapshot published'
     Assert-Equal ($type::IsSemanticCommandKnown('pshlasyncfirst918273')) $false 'old external command absent'
@@ -99,10 +120,59 @@ try {
     Assert-Equal $state.Failures 0 'no worker failures'
     Assert-Equal ($null -eq $state.Worker) $true 'completed worker disposed'
     Write-Host ('Last scan phases: native={0:F1} ms; modules={1:F1} ms; total={2:F1} ms' -f $state.LastNativeMs,$state.LastModuleMs,$state.LastFullMs)
+    # Force a predictable blocked child process, not a slow machine or a flaky time race.
+    $realScript=$state.WorkerScript
+    $slow=Join-Path $dir "slow worker's probe.ps1"
+    [IO.File]::WriteAllText($slow,"param([string]`$Request)`n[IO.File]::WriteAllText((Join-Path ([IO.Path]::GetDirectoryName(`$Request)) 'phase.txt'),'test-delay')`n[Threading.Thread]::Sleep(60000)")
+    $state.WorkerScript=$slow
+    $null=Update-PshlCache -State $state -Force
+    $until=[datetime]::UtcNow.AddSeconds(15)
+    while ((Get-PshlWorkerPhase $state.Worker) -ne 'test-delay') {
+        if ($state.Worker.Process.HasExited -or [datetime]::UtcNow -gt $until) { throw 'Slow child did not reach test phase.' }
+        Start-Sleep -Milliseconds 30
+    }
+    $oldWorkerPid=$state.Worker.Process.Id; $cancelCount=$state.WorkerCancels; $discardCount=$state.WorkerDiscards
+    $state.WorkerScript=$realScript
+    $null=Update-PshlCache -State $state -Force
+    Assert-Equal $state.WorkerCancels ($cancelCount+1) 'force cancels active process'
+    Assert-Equal $state.WorkerDiscards ($discardCount+1) 'active superseded generation discarded'
+    Complete-Catalog $state
+    Assert-Equal ($null -eq $state.Worker) $true 'replacement finishes after cancellation'
+    $oldProc=$null
+    try { $oldProc=[Diagnostics.Process]::GetProcessById($oldWorkerPid) } catch {}
+    if ($oldProc) { try { Assert-Equal $oldProc.HasExited $true 'superseded process terminated' } finally { $oldProc.Dispose() } }
+    else { Assert-Equal $true $true 'superseded process terminated' }
+    $state.WorkerScript=$slow
+    $null=Update-PshlCache -State $state -Force
+    $until=[datetime]::UtcNow.AddSeconds(15)
+    while ((Get-PshlWorkerPhase $state.Worker) -ne 'test-delay') {
+        if ($state.Worker.Process.HasExited -or [datetime]::UtcNow -gt $until) { throw 'Slow child did not reach test phase.' }
+        Start-Sleep -Milliseconds 30
+    }
+    $state.Worker.Guard.Dispose()
+    $state.Worker.Guard=[Microsoft.PowerShell.PshlDiscoveryProcessGuard]::new($state.Worker.Process,200)
+    Assert-Equal ($state.Worker.Process.WaitForExit(5000)) $true 'watchdog stops worker without prompt polling'
+    Assert-Equal $state.Worker.Guard.TimeoutTriggered $true 'watchdog marked deadline'
+    $null=Update-PshlCache -State $state -CheckNow
+    Assert-Equal $state.WorkerTimeouts 1 'deadline counted'
+    Assert-Equal $state.LastWorkerPhase 'test-delay' 'timeout reports blocking phase'
+    Assert-Equal $state.CatalogReady $true 'timeout preserves same-key catalog'
+    Assert-Equal ($type::IsSemanticCommandKnown('pshlasyncsecond918273')) $true 'timeout preserves known external names'
+    Wait-Worker $state
+    $null=Update-PshlCache -State $state -CheckNow
+    Assert-Equal ($null -eq $state.Worker) $true 'timed out process cleaned up'
+    Assert-Equal ($state.RetryAfterUtc -gt [datetime]::UtcNow) $true 'timeout retry backoff'
+    $state.WorkerScript=$realScript
+    $null=Update-PshlCache -State $state -Force
+    Wait-Worker $state
+    $null=Update-PshlCache -State $state -CheckNow
+    Assert-Equal $state.LastError $null 'force recovers after timeout'
+    Assert-Equal ($null -eq $state.Worker) $true 'recovered process cleaned up'
     Write-Host "$script:passed async discovery checks passed"
 } catch { Write-Error -ErrorAction Continue $_; $exitCode=1 }
 finally {
-    if ($state -and $state.Worker) { $state.Worker.PowerShell.Dispose() }
+    if ($state -and $state.Worker) { Stop-PshlDiscoveryWorker -State $state -Wait }
+    Microsoft.PowerShell.Management\Set-Location -LiteralPath $oldLocation
     Remove-Item Function:\pshlasyncfunction918273 -ErrorAction SilentlyContinue
     $env:PATH=$oldPath; $env:PSModulePath=$oldModulePath; $env:PATHEXT=$oldPathExt
     if ([IO.Directory]::Exists($dir)) { [IO.Directory]::Delete($dir,$true) }

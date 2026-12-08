@@ -7,8 +7,6 @@ try {
     Import-Module $manifest -ErrorAction Stop
     $type = [Microsoft.PowerShell.PSConsoleReadLine]
     if (!$type.Assembly.Location.StartsWith($builds[0].FullName + '\', [StringComparison]::OrdinalIgnoreCase)) { throw 'Wrong PSReadLine assembly' }
-    $method = $type.GetMethod('IsUnknownSnapshotCommand', [Reflection.BindingFlags]'NonPublic,Static')
-    if (!$method) { throw 'Semantic renderer predicate missing' }
     $renderer = $type.GetMethod('GetTokenColor', [Reflection.BindingFlags]'NonPublic,Instance')
     $singleton = $type.GetField('_singleton', [Reflection.BindingFlags]'NonPublic,Static')
     if (!$renderer -or !$singleton) { throw 'Renderer hook unavailable' }
@@ -30,7 +28,7 @@ try {
         $null=[System.Management.Automation.Language.Parser]::ParseInput($inputText,[ref]$tokens,[ref]$errors)
         $token=@($tokens | Where-Object { $_.Text -eq $name -and ($_.TokenFlags -band [System.Management.Automation.Language.TokenFlags]::CommandName) })
         if ($token.Count -ne 1) { throw "Expected one command token: $name in $inputText" }
-        Assert-Equal ($method.Invoke($null, [object[]]@($token[0].PSObject.BaseObject))) $expected "classification: $inputText / $name"
+        Assert-Equal (($renderer.Invoke($instance, [object[]]@($token[0].PSObject.BaseObject))) -eq $errorColor) $expected "classification: $inputText / $name"
     }
     function Test-RenderColor([string]$inputText, [string]$name, [string]$expected) {
         $tokens=$null; $errors=$null

@@ -1,4 +1,6 @@
 # Loaded only by the isolated launcher (and its tests).
+# The helpers are global; capture their source directory in the same scope.
+$global:PshlDiscoveryScriptRoot = $PSScriptRoot
 function global:Read-PshlSettings {
     param([string]$Path = (Join-Path $env:LOCALAPPDATA 'PowerShell-Syntax-Highlighting.config.json'))
     $defaults = @{ commandColor='Green'; errorColor='Red'; parameterColor='Cyan'; ambiguousParameterColor='Yellow'; inlinePredictionColor='DarkGray'; refreshSeconds=15; fullRefreshSeconds=120; validateParameters=$true }
@@ -129,7 +131,7 @@ function global:New-PshlCacheState {
     param([Parameter(Mandatory=$true)][hashtable]$Settings, [scriptblock]$FullDiscovery = { param($Inventory) Get-PshlFullCommandNames }, [switch]$AsyncDiscovery)
     @{
         Settings=$Settings; FullDiscovery=$FullDiscovery; AsyncDiscovery=[bool]$AsyncDiscovery; Initialized=$false;
-        Worker=$null; Generation=0; DiscoveryKey=$null; CatalogReady=$false; CatalogEntries=@(); ScanRequested=$false
+        Worker=$null; WorkerScript=(Join-Path $global:PshlDiscoveryScriptRoot 'DiscoveryWorker.ps1'); WorkerTimeoutSeconds=30; WorkerTimeouts=0; WorkerCancels=0; LastWorkerPhase=''; RetryAfterUtc=[datetime]::MinValue; Generation=0; DiscoveryKey=$null; CatalogReady=$false; CatalogEntries=@(); ScanRequested=$false
         WorkerStarts=0; WorkerDiscards=0; WorkerFailures=0; NamePublications=0; LastInventoryMs=0.0; LastNativeMs=0.0; LastModuleMs=0.0; NextCheckUtc=[datetime]::MinValue; LastFullUtc=[datetime]::MinValue
         LastCheckUtc=[datetime]::MinValue; LastMetadataUtc=[datetime]::MinValue; LastError=$null
         NamesKey=''; MetadataKey=''; Path=$null; ModulePath=$null; PathExt=$null; Validate=$null
@@ -140,65 +142,89 @@ function global:New-PshlCacheState {
 
 # The worker discovers external programs and available module commands only.
 # User functions and aliases always come from the interactive runspace.
+# CWD only matters if a search root is relative (including drive-relative Windows paths).
+function global:Test-PshlRelativeSearchRoot {
+    foreach ($part in ([string]$env:PATH + ';' + [string]$env:PSModulePath).Split(';')) {
+        $part = $part.Trim().Trim('"')
+        if (!$part) { continue }
+        if ($part -notmatch '^(?:[A-Za-z]:[\\/]|[\\/]{2})') { return $true }
+    }
+    return $false
+}
 function global:Get-PshlDiscoveryKey {
     param([string]$Location)
-    [string]::Join("`0", [string[]]@($env:PATH,$env:PATHEXT,$env:PSModulePath,$Location))
+    $cwd = if (Test-PshlRelativeSearchRoot) { $Location } else { '' }
+    [string]::Join("`0", [string[]]@($env:PATH,$env:PATHEXT,$env:PSModulePath,$cwd))
+}
+
+function global:Get-PshlWorkerPhase {
+    param([hashtable]$Job)
+    try { if ([IO.File]::Exists($Job.PhasePath)) { return [IO.File]::ReadAllText($Job.PhasePath) } } catch {}
+    return 'starting'
+}
+
+function global:Stop-PshlDiscoveryWorker {
+    param([hashtable]$State,[switch]$Wait)
+    if (!$State.Worker) { return }
+    $job=$State.Worker
+    # Kill only the process created by this state. No wait on an unresponsive runspace.
+    if (!$job.Process.HasExited) { try { $job.Process.Kill() } catch { if (!$job.Process.HasExited) { throw } } }
+    if ($Wait -and !$job.Process.HasExited) { $null=$job.Process.WaitForExit(2000) }
+    # Retain handle until process exit, so repeated requests cannot spawn unbounded workers.
+    if (!$job.Process.HasExited) { return }
+    $State.Worker=$null
+    $job.Guard.Dispose()
+    $job.Process.Dispose()
+    try { [IO.Directory]::Delete($job.Directory,$true) } catch {}
 }
 
 function global:Start-PshlDiscoveryWorker {
     param([hashtable]$State,[string]$Location,[string]$Key)
     if ($State.Worker) { throw 'Discovery worker already exists.' }
-    $worker = [System.Management.Automation.PowerShell]::Create()
+    $directory=Join-Path ([IO.Path]::GetTempPath()) ('pshl-worker-'+[guid]::NewGuid().ToString('N'))
+    $null=[IO.Directory]::CreateDirectory($directory)
+    $request=Join-Path $directory 'request.json'
+    $proc=$null; $guard=$null
     try {
-        $code = {
-            param([string]$Location,[string]$ExpectedKey)
-            $ErrorActionPreference = 'Stop'
-            $VerbosePreference = 'Continue'
-            Write-Verbose 'worker: setting filesystem location'
-            Microsoft.PowerShell.Management\Set-Location -LiteralPath $Location
-            $makeKey = { [string]::Join("`0",[string[]]@($env:PATH,$env:PATHEXT,$env:PSModulePath,$ExecutionContext.SessionState.Path.CurrentFileSystemLocation.Path)) }
-            if ((& $makeKey) -cne $ExpectedKey) {
-                Write-Verbose 'worker: discovery key changed before scan'
-                return [pscustomobject]@{Valid=$false; Entries=@(); ElapsedMs=0.0; NativeMs=0.0; ModuleMs=0.0}
-            }
-            $sw = [Diagnostics.Stopwatch]::StartNew()
-            $phase = [Diagnostics.Stopwatch]::StartNew()
-            $entries = [Collections.Generic.List[object]]::new()
-            # Limit Get-Command to external commands; do not trigger broad module command discovery.
-            Write-Verbose 'worker: native discovery begin'
-            foreach ($cmd in @(Microsoft.PowerShell.Core\Get-Command -Name '*' -ListImported -CommandType Application,ExternalScript -ErrorAction Stop)) {
-                $entries.Add([pscustomobject]@{Name=[string]$cmd.Name; ModuleName=''})
-            }
-            $nativeMs = $phase.Elapsed.TotalMilliseconds
-            Write-Verbose ('worker: native discovery end ({0:F1} ms, {1} entries)' -f $nativeMs,$entries.Count)
-            $phase.Restart()
-            # Available modules are inspected for advertised exports, not imported or invoked.
-            Write-Verbose 'worker: available module discovery begin'
-            foreach ($module in @(Microsoft.PowerShell.Core\Get-Module -ListAvailable -ErrorAction Stop)) {
-                foreach ($name in $module.ExportedCommands.Keys) {
-                    if ($name) { $entries.Add([pscustomobject]@{Name=[string]$name; ModuleName=[string]$module.Name}) }
-                }
-            }
-            $moduleMs = $phase.Elapsed.TotalMilliseconds
-            Write-Verbose ('worker: available module discovery end ({0:F1} ms, {1} total entries)' -f $moduleMs,$entries.Count)
-            $sw.Stop()
-            [pscustomobject]@{Valid=((& $makeKey) -ceq $ExpectedKey); Entries=$entries.ToArray(); ElapsedMs=$sw.Elapsed.TotalMilliseconds; NativeMs=$nativeMs; ModuleMs=$moduleMs}
+        $scanLocation=if (Test-PshlRelativeSearchRoot) { $Location } else { '' }
+        $json=@{Path=$env:PATH; PathExt=$env:PATHEXT; ModulePath=$env:PSModulePath; Location=$scanLocation} | ConvertTo-Json -Compress
+        [IO.File]::WriteAllText($request,$json,[Text.UTF8Encoding]::new($false))
+        $exe=Join-Path $PSHOME $(if ($PSVersionTable.PSEdition -eq 'Core') {'pwsh.exe'} else {'powershell.exe'})
+        $psi=[Diagnostics.ProcessStartInfo]::new()
+        $psi.FileName=$exe
+        # WorkingDirectory is stable even if the user's current folder disappears.
+        $psi.WorkingDirectory=$directory
+        if ($psi.PSObject.Properties['ArgumentList']) {
+            foreach ($arg in @('-NoLogo','-NoProfile','-NonInteractive','-File',$State.WorkerScript,'-Request',$request)) { $psi.ArgumentList.Add($arg) }
+        } else {
+            # .NET Framework fallback: both arguments are absolute file paths, with no trailing slash or quotes.
+            if ($State.WorkerScript.Contains('"') -or $request.Contains('"')) { throw 'Invalid worker path.' }
+            $psi.Arguments='-NoLogo -NoProfile -NonInteractive -File "'+$State.WorkerScript+'" -Request "'+$request+'"'
         }
-        $null = $worker.AddScript($code.ToString()).AddArgument($Location).AddArgument($Key)
-        $handle = $worker.BeginInvoke()
-        $State.Worker = @{PowerShell=$worker; Handle=$handle; Key=$Key; Generation=$State.Generation; StartedUtc=[datetime]::UtcNow}
+        $psi.UseShellExecute=$false; $psi.CreateNoWindow=$true
+        $psi.RedirectStandardOutput=$true; $psi.RedirectStandardError=$true
+        $proc=[Diagnostics.Process]::Start($psi)
+        $guard=[Microsoft.PowerShell.PshlDiscoveryProcessGuard]::new($proc,[int]($State.WorkerTimeoutSeconds*1000))
+        $stdout=$proc.StandardOutput.ReadToEndAsync(); $stderr=$proc.StandardError.ReadToEndAsync()
+        $State.Worker=@{Process=$proc; Guard=$guard; Stdout=$stdout; Stderr=$stderr; Directory=$directory; PhasePath=(Join-Path $directory 'phase.txt'); ResultPath=(Join-Path $directory 'result.bin'); Key=$Key; Generation=$State.Generation; StartedUtc=[datetime]::UtcNow; Cancelled=$false}
         $State.WorkerStarts++
-    } catch { $worker.Dispose(); throw }
+    } catch {
+        if ($guard) { $guard.Dispose() }
+        if ($proc) { try { if (!$proc.HasExited) { $proc.Kill() } } catch {}; $proc.Dispose() }
+        try { [IO.Directory]::Delete($directory,$true) } catch {}
+        throw
+    }
+}
+
+function global:Test-PshlWorkerDue {
+    param([hashtable]$State)
+    if (!$State.Worker) { return $false }
+    return ($State.Worker.Process.HasExited -or $State.Worker.Guard.TimeoutTriggered -or ([datetime]::UtcNow-$State.Worker.StartedUtc).TotalSeconds -ge $State.WorkerTimeoutSeconds)
 }
 
 function global:Publish-PshlAsyncNames {
     param([hashtable]$State,[hashtable]$Inventory)
     $type = [Microsoft.PowerShell.PSConsoleReadLine]
-    if (!$State.CatalogReady) {
-        # An incomplete snapshot would mark valid external commands as unknown.
-        $null = $type::SetSemanticCommandNames([string[]]@())
-        return
-    }
     $loaded = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     foreach ($module in @(Microsoft.PowerShell.Core\Get-Module -All)) { $null = $loaded.Add($module.Name) }
     $names = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
@@ -209,7 +235,8 @@ function global:Publish-PshlAsyncNames {
     }
     $array = [string[]]::new($names.Count)
     $names.CopyTo($array)
-    $null = $type::SetSemanticCommandNames($array)
+    if ($State.CatalogReady) { $null = $type::SetSemanticCommandNames($array) }
+    else { $null = $type::SetSemanticPartialCommandNames($array) }
     $State.NamePublications++
 }
 
@@ -217,7 +244,7 @@ function global:Update-PshlAsyncCache {
     param([hashtable]$State,[switch]$Force,[switch]$CheckNow)
     $type = [Microsoft.PowerShell.PSConsoleReadLine]
     $now = [datetime]::UtcNow
-    if (!$Force -and !$CheckNow -and $now -lt $State.NextCheckUtc -and !($State.Worker -and $State.Worker.Handle.IsCompleted)) {
+    if (!$Force -and !$CheckNow -and $now -lt $State.NextCheckUtc -and !(Test-PshlWorkerDue -State $State)) {
         $State.FastSkips++
         return $type::SemanticCommandCount()
     }
@@ -234,9 +261,9 @@ function global:Update-PshlAsyncCache {
             $State.CatalogReady = $false
             $State.CatalogEntries = @()
             $State.ScanRequested = $true
-            $null = $type::SetSemanticCommandNames([string[]]@())
+            $State.RetryAfterUtc=[datetime]::MinValue
         }
-        if ($Force) { $State.Generation++; $State.ScanRequested=$true; $State.Memo.Clear() }
+        if ($Force) { $State.Generation++; $State.ScanRequested=$true; $State.RetryAfterUtc=[datetime]::MinValue; $State.Memo.Clear() }
         $stage = [Diagnostics.Stopwatch]::StartNew()
         $inventory = Get-PshlCacheInventory
         $stage.Stop(); $State.LastInventoryMs = $stage.Elapsed.TotalMilliseconds
@@ -244,38 +271,57 @@ function global:Update-PshlAsyncCache {
         $metadataChanged = !$State.Initialized -or $State.MetadataKey -cne $inventory.MetadataKey -or $State.Validate -ne $settings.validateParameters
         $published = $false
         $workerFailed = $false
-        if ($State.Worker -and $State.Worker.Handle.IsCompleted) {
-            $job = $State.Worker
-            $State.Worker = $null
-            try {
-                $result = @($job.PowerShell.EndInvoke($job.Handle))
-                if ($result.Count -ne 1 -or $job.PowerShell.HadErrors) { throw 'Incomplete background command discovery.' }
-                # Reject results for superseded environment/force requests; never publish from the worker.
-                if ($job.Generation -ne $State.Generation -or $job.Key -cne $key -or !$result[0].Valid -or (Get-PshlDiscoveryKey -Location $location) -cne $key) {
-                    $State.WorkerDiscards++
-                    $State.ScanRequested = $true
-                } else {
-                    $State.CatalogEntries = @($result[0].Entries)
-                    $State.CatalogReady = $true
-                    $State.LastFullUtc = [datetime]::UtcNow
-                    $State.LastFullMs = [double]$result[0].ElapsedMs
-                    $State.LastNativeMs = [double]$result[0].NativeMs
-                    $State.LastModuleMs = [double]$result[0].ModuleMs
-                    $State.FullRefreshes++
-                    $State.LastError = $null
-                    $published = $true
+        if ($State.Worker) {
+            $job=$State.Worker
+            $State.LastWorkerPhase=Get-PshlWorkerPhase $job
+            $superseded=($job.Generation -ne $State.Generation -or $job.Key -cne $key)
+            $expired=($job.Guard.TimeoutTriggered -or (!$job.Process.HasExited -and ($now-$job.StartedUtc).TotalSeconds -ge $State.WorkerTimeoutSeconds))
+            if ($superseded -or $expired -or $job.Cancelled) {
+                if (!$job.Cancelled) {
+                    $job.Cancelled=$true
+                    $State.WorkerCancels++
+                    if ($superseded) { $State.WorkerDiscards++ }
+                    else {
+                        $State.WorkerTimeouts++; $State.WorkerFailures++; $State.Failures++
+                        $State.LastError='Discovery timeout: '+$State.LastWorkerPhase
+                        $State.RetryAfterUtc=$now.AddSeconds($settings.fullRefreshSeconds)
+                        $workerFailed=$true
+                    }
                 }
+                $State.ScanRequested=$true
+                Stop-PshlDiscoveryWorker -State $State
+            } elseif ($job.Process.HasExited) {
+                try {
+                    if ($job.Process.ExitCode -ne 0 -or ![IO.File]::Exists($job.ResultPath)) {
+                        $detail=if ($job.Stderr.IsCompleted -and !$job.Stderr.IsFaulted -and !$job.Stderr.IsCanceled) { [string]$job.Stderr.Result } else { '' }
+                        if ($detail.Length -gt 500) { $detail=$detail.Substring(0,500) }
+                        throw ('Discovery failed at '+$State.LastWorkerPhase+'; exit='+$job.Process.ExitCode+'; '+$detail)
+                    }
+                    $result=[Microsoft.PowerShell.PshlDiscoveryResult]::Read($job.ResultPath)
+                    if ((Get-PshlDiscoveryKey -Location $location) -cne $key) { throw 'Invalid discovery result.' }
+                    $State.CatalogEntries=@($result.Entries)
+                    $State.CatalogReady=$true
+                    $State.LastFullUtc=[datetime]::UtcNow
+                    $State.LastFullMs=[double]$result.ElapsedMs
+                    $State.LastNativeMs=[double]$result.NativeMs
+                    $State.LastModuleMs=[double]$result.ModuleMs
+                    $State.FullRefreshes++; $State.LastError=$null; $published=$true
+                } catch {
+                    $State.WorkerFailures++; $State.Failures++; $State.LastError=$_.Exception.Message
+                    $workerFailed=$true; $State.ScanRequested=$true
+                    $State.RetryAfterUtc=$now.AddSeconds($settings.fullRefreshSeconds)
+                } finally { Stop-PshlDiscoveryWorker -State $State }
+            }
+        }
+        if (!$State.Worker -and !$workerFailed -and $now -ge $State.RetryAfterUtc -and ($State.ScanRequested -or !$State.CatalogReady -or ($now-$State.LastFullUtc).TotalSeconds -ge $settings.fullRefreshSeconds)) {
+            try {
+                Start-PshlDiscoveryWorker -State $State -Location $location -Key $key
+                $State.ScanRequested=$false
             } catch {
                 $State.WorkerFailures++; $State.Failures++; $State.LastError=$_.Exception.Message
                 $workerFailed=$true; $State.ScanRequested=$true
-                # Keep the last catalog for the SAME environment on transient failure.
-                # A changed discovery key has already invalidated the catalog above.
-                if (!$State.CatalogReady) { $null=$type::SetSemanticCommandNames([string[]]@()) }
-            } finally { $job.PowerShell.Dispose() }
-        }
-        if (!$State.Worker -and !$workerFailed -and ($State.ScanRequested -or !$State.CatalogReady -or ($now-$State.LastFullUtc).TotalSeconds -ge $settings.fullRefreshSeconds)) {
-            Start-PshlDiscoveryWorker -State $State -Location $location -Key $key
-            $State.ScanRequested=$false
+                $State.RetryAfterUtc=$now.AddSeconds($settings.fullRefreshSeconds)
+            }
         }
         if ($metadataChanged -or $Force) {
             $stage.Restart()
@@ -287,14 +333,14 @@ function global:Update-PshlAsyncCache {
             $State.LastMetadataUtc=[datetime]::UtcNow
             $stage.Stop(); $State.LastMetadataMs=$stage.Elapsed.TotalMilliseconds
         }
-        if ($published -or $namesChanged -or $metadataChanged) { Publish-PshlAsyncNames -State $State -Inventory $inventory }
-        $State.LastReason = if ($workerFailed) {'async-error'} elseif ($published) {'async-published'} elseif ($State.Worker) {'async-pending'} elseif ($metadataChanged -or $Force) {'metadata-change'} else {'unchanged'}
+        if ($environmentChanged -or $published -or $namesChanged -or $metadataChanged) { Publish-PshlAsyncNames -State $State -Inventory $inventory }
+        $State.LastReason = if ($workerFailed -or (!$State.Worker -and $State.LastError)) {'async-error'} elseif ($published) {'async-published'} elseif ($State.Worker) {'async-pending'} elseif ($metadataChanged -or $Force) {'metadata-change'} else {'unchanged'}
         if ($State.LastReason -eq 'unchanged') { $State.Hits++ }
         $State.NamesKey=$inventory.NamesKey; $State.MetadataKey=$inventory.MetadataKey
         $State.Path=$env:PATH; $State.ModulePath=$env:PSModulePath; $State.PathExt=$env:PATHEXT
         $State.Validate=$settings.validateParameters; $State.Initialized=$true
     } catch {
-        $null=$type::SetSemanticCommandNames([string[]]@()); $null=$type::SetSemanticParameterNames([string[]]@())
+        $null=$type::SetSemanticPartialCommandNames([string[]]@()); $null=$type::SetSemanticParameterNames([string[]]@())
         $State.Initialized=$false; $State.CatalogReady=$false; $State.CatalogEntries=@(); $State.ScanRequested=$true
         $State.Generation++; $State.MetadataRows=0; $State.Failures++; $State.LastError=$_.Exception.Message; $State.LastReason='error'; $State.Memo.Clear()
     } finally {
@@ -379,6 +425,7 @@ function global:Get-PshlCacheStatus {
         commandNames=$type::SemanticCommandCount(); parameterCommandNames=$type::SemanticParameterCommandCount()
         asyncDiscovery=$State.AsyncDiscovery; catalogReady=$State.CatalogReady; workerPending=($null -ne $State.Worker)
         workerStarts=$State.WorkerStarts; workerDiscards=$State.WorkerDiscards; workerFailures=$State.WorkerFailures
+        workerTimeouts=$State.WorkerTimeouts; workerCancels=$State.WorkerCancels; lastWorkerPhase=$State.LastWorkerPhase; retryAfterUtc=$State.RetryAfterUtc
         namePublications=$State.NamePublications; lastInventoryMs=[math]::Round($State.LastInventoryMs,3)
         lastNativeMs=[math]::Round($State.LastNativeMs,3); lastModuleMs=[math]::Round($State.LastModuleMs,3)
         metadataRows=$State.MetadataRows; memoizedCmdlets=$State.Memo.Count; skipped=$State.FastSkips; checks=$State.Checks

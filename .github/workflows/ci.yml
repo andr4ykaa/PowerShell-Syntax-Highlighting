@@ -44,6 +44,18 @@ jobs:
         timeout-minutes: 3
         shell: pwsh
         run: .\tests\Test-AsyncDiscovery.ps1 -Root "$env:RUNNER_TEMP\pshl-ci"
+      - name: Large catalog protocol (Windows PowerShell 5.1)
+        timeout-minutes: 2
+        shell: powershell
+        run: .\tests\Test-DiscoveryProtocol.ps1 -Root "$env:RUNNER_TEMP\pshl-ci"
+      - name: Large catalog protocol (PowerShell 7)
+        timeout-minutes: 2
+        shell: pwsh
+        run: .\tests\Test-DiscoveryProtocol.ps1 -Root "$env:RUNNER_TEMP\pshl-ci"
+      - name: Real system module environment (Windows PowerShell 5.1)
+        timeout-minutes: 2
+        shell: powershell
+        run: .\tests\Measure-DiscoveryEnvironment.ps1 -Root "$env:RUNNER_TEMP\pshl-ci" -SystemModulesOnly
       - name: Package tested module and installer
         shell: powershell
         run: .\scripts\New-Package.ps1 -BuildRoot "$env:RUNNER_TEMP\pshl-ci" -Output "$env:RUNNER_TEMP\pshl-artifact"
