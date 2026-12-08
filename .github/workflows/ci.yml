@@ -26,15 +26,15 @@ jobs:
       - name: Run semantic checks (PowerShell 7)
         shell: pwsh
         run: .\tests\Test-Semantic.ps1 -Root "$env:RUNNER_TEMP\pshl-ci"
-      - name: Package tested module
+      - name: Package tested module and installer
         shell: powershell
-        run: |
-          $build = Get-ChildItem "$env:RUNNER_TEMP\pshl-ci" -Directory -Filter 'build-*' | Select-Object -First 1
-          $out = Join-Path $env:RUNNER_TEMP 'pshl-artifact'
-          New-Item -ItemType Directory -Path $out -Force | Out-Null
-          Compress-Archive -Path "$($build.FullName)\modules\PSReadLine" -DestinationPath "$out\PSReadLine.zip"
-          $hash = (Get-FileHash "$out\PSReadLine.zip" -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$hash  PSReadLine.zip" | Set-Content "$out\SHA256SUMS.txt" -Encoding ASCII
+        run: .\scripts\New-Package.ps1 -BuildRoot "$env:RUNNER_TEMP\pshl-ci" -Output "$env:RUNNER_TEMP\pshl-artifact"
+      - name: Test installer (Windows PowerShell 5.1)
+        shell: powershell
+        run: .\tests\Test-Installer.ps1 -Package "$env:RUNNER_TEMP\pshl-artifact"
+      - name: Test installer (PowerShell 7)
+        shell: pwsh
+        run: .\tests\Test-Installer.ps1 -Package "$env:RUNNER_TEMP\pshl-artifact"
       - uses: actions/upload-artifact@v4
         with:
           name: psreadline-semantic-universal

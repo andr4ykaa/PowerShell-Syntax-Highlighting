@@ -1,8 +1,8 @@
 # PowerShell Syntax Highlighting
 
-[![Build and tests](https://github.com/andr4ykaa/PowerShell-Syntax-Highlighting/actions/workflows/ci.yml/badge.svg)](https://github.com/andr4ykaa/PowerShell-Syntax-Highlighting/actions/workflows/ci.yml) [![VirusTotal](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fandr4ykaa%2FPowerShell-Syntax-Highlighting%2Fbadges%2Fvirustotal.json)](https://github.com/andr4ykaa/PowerShell-Syntax-Highlighting/blob/badges/virustotal.md) [![PowerShell](https://img.shields.io/badge/PowerShell-5.1-5391FE?logo=powershell&logoColor=white)](https://learn.microsoft.com/powershell/) [![License](https://img.shields.io/badge/License-BSD--2--Clause-blue)](LICENSE) [![Release](https://img.shields.io/github/v/release/andr4ykaa/PowerShell-Syntax-Highlighting?include_prereleases)](https://github.com/andr4ykaa/PowerShell-Syntax-Highlighting/releases)
+[![Build and tests](https://github.com/andr4ykaa/PowerShell-Syntax-Highlighting/actions/workflows/ci.yml/badge.svg)](https://github.com/andr4ykaa/PowerShell-Syntax-Highlighting/actions/workflows/ci.yml) [![VirusTotal](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fandr4ykaa%2FPowerShell-Syntax-Highlighting%2Fbadges%2Fvirustotal.json)](https://github.com/andr4ykaa/PowerShell-Syntax-Highlighting/blob/badges/virustotal.md) [![PowerShell](https://img.shields.io/badge/PowerShell-5.1%20%7C%207.3%2B-5391FE?logo=powershell&logoColor=white)](https://learn.microsoft.com/powershell/) [![License](https://img.shields.io/badge/License-BSD--2--Clause-blue)](LICENSE) [![Release](https://img.shields.io/github/v/release/andr4ykaa/PowerShell-Syntax-Highlighting?include_prereleases)](https://github.com/andr4ykaa/PowerShell-Syntax-Highlighting/releases)
 
-**Latest published release: v0.3.0-alpha (Windows PowerShell 5.1). This development branch targets v0.4; PowerShell 7 compatibility is pending validation.**
+**Latest published release: v0.3.0-alpha (Windows PowerShell 5.1). V0.4 is in development; semantic checks passed in both editions and live highlighting was verified in PowerShell 7.7.0.**
 
 Zsh-style command validation for Windows PowerShell. A small source patch for PSReadLine that highlights unknown command names in red while you type, before pressing Enter.
 
@@ -20,9 +20,31 @@ Get-Process              # known cmdlet: green
 - Refreshes the command snapshot between commands (at most once per 15 seconds); manual refresh is also available.
 - Isolated build and launcher: does not replace the installed PSReadLine or edit your existing profile.
 
+## Install from a release (v0.4 package format)
+
+When v0.4 is published, download `Install.ps1`, `PSReadLine.zip`, and `SHA256SUMS.txt` from the same tagged release into one directory. The old v0.3 module-only ZIP is not compatible. Inspect the installer source before running it; the checksum checks the archive against the published checksum, not the authenticity of the installer or release.
+
+```powershell
+Unblock-File .\Install.ps1; & .\Install.ps1
+```
+
+Launch from Windows PowerShell 5.1 or PowerShell 7.3+:
+
+```powershell
+& "$env:LOCALAPPDATA\PowerShell-Syntax-Highlighting\Start.ps1"
+```
+
+To uninstall, exit the isolated shells and run:
+
+```powershell
+& "$env:LOCALAPPDATA\PowerShell-Syntax-Highlighting\Uninstall.ps1"
+```
+
+No administrator permissions, profile changes or system module replacements are needed. The install destination must not already exist. For now, uninstall before reinstalling; automatic updates and rollback are not implemented. Do not store personal files inside the installation directory. The uninstaller removes that directory after confirmation.
+
 ## Build and run
 
-Build requirements: Windows, PowerShell 7.2+ (use a supported release), Git, .NET 8 SDK and InvokeBuild. The build downloads upstream PSReadLine v2.4.5 at a pinned commit and uses its original build system. One module layout targets Windows PowerShell 5.1 and PowerShell 7.2+; both must pass acceptance tests. Network access to GitHub and NuGet feeds is required.
+Build requirements: Windows, PowerShell 7.2+ (use a supported release), Git, .NET 8 SDK and InvokeBuild. The build downloads upstream PSReadLine v2.4.5 at a pinned commit and uses its original build system. One module layout targets Windows PowerShell 5.1 and PowerShell 7.3+ for interactive launch. Network access to GitHub and NuGet feeds is required.
 
 Run in PowerShell 7 (`pwsh`) from this repository:
 
@@ -68,9 +90,9 @@ Expected: `True`, then `False`. Type a valid and invalid command without pressin
 
 The launcher discovers command names using `Get-Command` outside the renderer and transfers them to a C# snapshot. The renderer only performs a lookup when the parser marks a simple name as a command token. It never executes the typed text to determine its color.
 
-This is an experimental patch, not a complete PowerShell command resolver: quoted, path-qualified, module-qualified and dynamic command expressions are not semantically validated. Recently installed programs and newly defined functions can be missed until refresh. The snapshot can also include commands that are not runnable in the current context. PowerShell 7 support is a development target and has not yet been verified. Linux and macOS are outside this migration scope. The isolated launcher does not load the user's profile. Upstream tests are not claimed to pass.
+This is an experimental patch, not a complete PowerShell command resolver: quoted, path-qualified, module-qualified and dynamic command expressions are not semantically validated. Recently installed programs and newly defined functions can be missed until refresh. The snapshot can also include commands that are not runnable in the current context. Interactive launch requires PowerShell 7.3+ on Core; live highlighting was verified on 7.7.0. Linux and macOS are outside this migration scope. The isolated launcher does not load the user's profile. Upstream tests are not claimed to pass.
 
-The original v0.2 implementation was built and manually verified on Windows PowerShell 5.1; the standalone package also built successfully on Windows with an existing NuGet cache. V0.3 passed 14 automated checks locally and in CI. V0.4 tests target both editions; build and interactive results are pending. See [TESTING.md](TESTING.md) for acceptance checks.
+The original v0.2 implementation was built and manually verified on Windows PowerShell 5.1; the standalone package also built successfully on Windows with an existing NuGet cache. V0.3 passed 14 automated checks locally and in CI. V0.4 passed 19 semantic checks per edition locally and in Windows CI. Live highlighting was confirmed on PowerShell 7.7.0; remaining interactive acceptance checks are pending. See [TESTING.md](TESTING.md) for acceptance checks.
 
 ## Automated checks and security
 
