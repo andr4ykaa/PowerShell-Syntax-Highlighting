@@ -10,8 +10,17 @@ function Assert-Equal($actual,$expected,[string]$name) {
 function Wait-Worker([hashtable]$State) {
     $until=[datetime]::UtcNow.AddSeconds(35)
     while ($State.Worker -and !$State.Worker.Handle.IsCompleted) {
-        if ([datetime]::UtcNow -gt $until) { throw 'Discovery worker timeout.' }
+        if ([datetime]::UtcNow -gt $until) {
+            $job=$State.Worker
+            Write-Host ('Worker timeout: invocation={0}; elapsed={1:F1}s' -f $job.PowerShell.InvocationStateInfo.State,([datetime]::UtcNow-$job.StartedUtc).TotalSeconds)
+            foreach ($message in $job.PowerShell.Streams.Verbose) { Write-Host $message.Message }
+            foreach ($record in $job.PowerShell.Streams.Error) { Write-Host ('Worker error: '+$record.ToString()) }
+            throw 'Discovery worker timeout.'
+        }
         Start-Sleep -Milliseconds 30
+    }
+    if ($State.Worker) {
+        foreach ($message in $State.Worker.PowerShell.Streams.Verbose) { Write-Host $message.Message }
     }
 }
 function Complete-Catalog([hashtable]$State) {
@@ -47,7 +56,15 @@ try {
     $null=[IO.Directory]::CreateDirectory($a); $null=[IO.Directory]::CreateDirectory($b)
     [IO.File]::WriteAllText((Join-Path $a 'pshlasyncfirst918273.cmd'),'@exit /b 0')
     [IO.File]::WriteAllText((Join-Path $b 'pshlasyncsecond918273.cmd'),'@exit /b 0')
-    $env:PATH=$a; $env:PATHEXT='.COM;.EXE;.BAT;.CMD'; $env:PSModulePath=Join-Path $PSHOME 'Modules'
+    # A real, isolated module catalog. Avoid the runner's large installed-module inventory.
+    $moduleRoot=Join-Path $dir 'modules'; $probeName='PshlAsyncProbe918273'
+    $probeModule=Join-Path $moduleRoot $probeName
+    $null=[IO.Directory]::CreateDirectory($probeModule)
+    $marker=Join-Path $probeModule 'imported.marker'
+    [IO.File]::WriteAllText((Join-Path $probeModule ($probeName+'.psm1')), "[IO.File]::WriteAllText((Join-Path `$PSScriptRoot 'imported.marker'),'imported')`nfunction Get-PshlAsyncProbe918273 { 'probe' }")
+    [IO.File]::WriteAllText((Join-Path $probeModule ($probeName+'.psd1')), "@{ RootModule='$probeName.psm1'; ModuleVersion='1.0.0'; GUID='b44af4b5-1a0b-49e9-91f7-2570767ecf6c'; FunctionsToExport=@('Get-PshlAsyncProbe918273'); CmdletsToExport=@(); AliasesToExport=@(); VariablesToExport=@() }")
+    [IO.File]::WriteAllText((Join-Path $a 'pshlasyncscript918273.ps1'),'# discovery only')
+    $env:PATH=$a; $env:PATHEXT='.COM;.EXE;.BAT;.CMD'; $env:PSModulePath=$moduleRoot
     $state=New-PshlCacheState -Settings @{refreshSeconds=15; fullRefreshSeconds=120; validateParameters=$true} -AsyncDiscovery
     $null=Update-PshlCache -State $state
     Assert-Equal $state.WorkerStarts 1 'initial worker scheduled'
@@ -55,6 +72,9 @@ try {
     Assert-Equal ($type::SemanticCommandCount()) 0 'no false unknown verdict before complete catalog'
     Complete-Catalog $state
     Assert-Equal ($type::IsSemanticCommandKnown('pshlasyncfirst918273')) $true 'external command discovered'
+    Assert-Equal ($type::IsSemanticCommandKnown('pshlasyncscript918273.ps1')) $true 'external PowerShell script discovered'
+    Assert-Equal ($type::IsSemanticCommandKnown('Get-PshlAsyncProbe918273')) $true 'available module export discovered'
+    Assert-Equal ([IO.File]::Exists($marker)) $false 'module not imported during discovery'
     Assert-Equal ($type::IsSemanticCommandKnown('Get-Process')) $true 'main-runspace cmdlet preserved'
     Assert-Equal ($type::SemanticParameterCommandCount() -gt 0) $true 'parameter snapshot present'
     $starts=$state.WorkerStarts
@@ -74,8 +94,11 @@ try {
     Complete-Catalog $state
     Assert-Equal ($type::IsSemanticCommandKnown('pshlasyncsecond918273')) $true 'new PATH snapshot published'
     Assert-Equal ($type::IsSemanticCommandKnown('pshlasyncfirst918273')) $false 'old external command absent'
+    Assert-Equal ($type::IsSemanticCommandKnown('Get-PshlAsyncProbe918273')) $true 'module export preserved after PATH change'
+    Assert-Equal ([IO.File]::Exists($marker)) $false 'module still not imported'
     Assert-Equal $state.Failures 0 'no worker failures'
     Assert-Equal ($null -eq $state.Worker) $true 'completed worker disposed'
+    Write-Host ('Last scan phases: native={0:F1} ms; modules={1:F1} ms; total={2:F1} ms' -f $state.LastNativeMs,$state.LastModuleMs,$state.LastFullMs)
     Write-Host "$script:passed async discovery checks passed"
 } catch { Write-Error -ErrorAction Continue $_; $exitCode=1 }
 finally {

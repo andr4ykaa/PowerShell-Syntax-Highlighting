@@ -22,3 +22,7 @@ Baseline: main ae1d914, PR #6. All items below are review findings, not claims t
 - Real environment measurements: startup, due inventory, worker scheduling and result publication, prompt latency and coverage.
 - Differential binder tests before changing ambiguous parameter semantics.
 - Security review of actual release artifact and documented sandbox attribution; no detector suppression.
+
+## CI follow-up (PR #7)
+
+Both Windows PowerShell 5.1 async integration jobs timed out waiting for the first worker. The exact blocking operation was not observed. Split native discovery from available-module export inspection, use an explicit manifest fixture instead of the full engine module tree, and add worker phase diagnostics. The runtime still uses the real background discovery path; no mocked worker or relaxed timeout. Broad user-environment performance and hard cancellation remain open.

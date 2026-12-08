@@ -130,7 +130,7 @@ function global:New-PshlCacheState {
     @{
         Settings=$Settings; FullDiscovery=$FullDiscovery; AsyncDiscovery=[bool]$AsyncDiscovery; Initialized=$false;
         Worker=$null; Generation=0; DiscoveryKey=$null; CatalogReady=$false; CatalogEntries=@(); ScanRequested=$false
-        WorkerStarts=0; WorkerDiscards=0; WorkerFailures=0; NamePublications=0; LastInventoryMs=0.0; NextCheckUtc=[datetime]::MinValue; LastFullUtc=[datetime]::MinValue
+        WorkerStarts=0; WorkerDiscards=0; WorkerFailures=0; NamePublications=0; LastInventoryMs=0.0; LastNativeMs=0.0; LastModuleMs=0.0; NextCheckUtc=[datetime]::MinValue; LastFullUtc=[datetime]::MinValue
         LastCheckUtc=[datetime]::MinValue; LastMetadataUtc=[datetime]::MinValue; LastError=$null
         NamesKey=''; MetadataKey=''; Path=$null; ModulePath=$null; PathExt=$null; Validate=$null
         Memo=@{}; MetadataRows=0; FastSkips=0; Checks=0; Hits=0; FullRefreshes=0; MetadataRefreshes=0; Failures=0
@@ -153,21 +153,36 @@ function global:Start-PshlDiscoveryWorker {
         $code = {
             param([string]$Location,[string]$ExpectedKey)
             $ErrorActionPreference = 'Stop'
+            $VerbosePreference = 'Continue'
+            Write-Verbose 'worker: setting filesystem location'
             Microsoft.PowerShell.Management\Set-Location -LiteralPath $Location
             $makeKey = { [string]::Join("`0",[string[]]@($env:PATH,$env:PATHEXT,$env:PSModulePath,$ExecutionContext.SessionState.Path.CurrentFileSystemLocation.Path)) }
-            if ((& $makeKey) -cne $ExpectedKey) { return [pscustomobject]@{Valid=$false; Entries=@(); ElapsedMs=0.0} }
+            if ((& $makeKey) -cne $ExpectedKey) {
+                Write-Verbose 'worker: discovery key changed before scan'
+                return [pscustomobject]@{Valid=$false; Entries=@(); ElapsedMs=0.0; NativeMs=0.0; ModuleMs=0.0}
+            }
             $sw = [Diagnostics.Stopwatch]::StartNew()
+            $phase = [Diagnostics.Stopwatch]::StartNew()
             $entries = [Collections.Generic.List[object]]::new()
-            # Never run the discovered commands; do not copy worker-local aliases/functions.
-            foreach ($cmd in @(Microsoft.PowerShell.Core\Get-Command -Name '*' -CommandType All -ErrorAction Stop)) {
-                if ($cmd.CommandType -in @([System.Management.Automation.CommandTypes]::Application,[System.Management.Automation.CommandTypes]::ExternalScript)) {
-                    $entries.Add([pscustomobject]@{Name=[string]$cmd.Name; ModuleName=''})
-                } elseif ($cmd.ModuleName) {
-                    $entries.Add([pscustomobject]@{Name=[string]$cmd.Name; ModuleName=[string]$cmd.ModuleName})
+            # Limit Get-Command to external commands; do not trigger broad module command discovery.
+            Write-Verbose 'worker: native discovery begin'
+            foreach ($cmd in @(Microsoft.PowerShell.Core\Get-Command -Name '*' -ListImported -CommandType Application,ExternalScript -ErrorAction Stop)) {
+                $entries.Add([pscustomobject]@{Name=[string]$cmd.Name; ModuleName=''})
+            }
+            $nativeMs = $phase.Elapsed.TotalMilliseconds
+            Write-Verbose ('worker: native discovery end ({0:F1} ms, {1} entries)' -f $nativeMs,$entries.Count)
+            $phase.Restart()
+            # Available modules are inspected for advertised exports, not imported or invoked.
+            Write-Verbose 'worker: available module discovery begin'
+            foreach ($module in @(Microsoft.PowerShell.Core\Get-Module -ListAvailable -ErrorAction Stop)) {
+                foreach ($name in $module.ExportedCommands.Keys) {
+                    if ($name) { $entries.Add([pscustomobject]@{Name=[string]$name; ModuleName=[string]$module.Name}) }
                 }
             }
+            $moduleMs = $phase.Elapsed.TotalMilliseconds
+            Write-Verbose ('worker: available module discovery end ({0:F1} ms, {1} total entries)' -f $moduleMs,$entries.Count)
             $sw.Stop()
-            [pscustomobject]@{Valid=((& $makeKey) -ceq $ExpectedKey); Entries=$entries.ToArray(); ElapsedMs=$sw.Elapsed.TotalMilliseconds}
+            [pscustomobject]@{Valid=((& $makeKey) -ceq $ExpectedKey); Entries=$entries.ToArray(); ElapsedMs=$sw.Elapsed.TotalMilliseconds; NativeMs=$nativeMs; ModuleMs=$moduleMs}
         }
         $null = $worker.AddScript($code.ToString()).AddArgument($Location).AddArgument($Key)
         $handle = $worker.BeginInvoke()
@@ -244,6 +259,8 @@ function global:Update-PshlAsyncCache {
                     $State.CatalogReady = $true
                     $State.LastFullUtc = [datetime]::UtcNow
                     $State.LastFullMs = [double]$result[0].ElapsedMs
+                    $State.LastNativeMs = [double]$result[0].NativeMs
+                    $State.LastModuleMs = [double]$result[0].ModuleMs
                     $State.FullRefreshes++
                     $State.LastError = $null
                     $published = $true
@@ -363,6 +380,7 @@ function global:Get-PshlCacheStatus {
         asyncDiscovery=$State.AsyncDiscovery; catalogReady=$State.CatalogReady; workerPending=($null -ne $State.Worker)
         workerStarts=$State.WorkerStarts; workerDiscards=$State.WorkerDiscards; workerFailures=$State.WorkerFailures
         namePublications=$State.NamePublications; lastInventoryMs=[math]::Round($State.LastInventoryMs,3)
+        lastNativeMs=[math]::Round($State.LastNativeMs,3); lastModuleMs=[math]::Round($State.LastModuleMs,3)
         metadataRows=$State.MetadataRows; memoizedCmdlets=$State.Memo.Count; skipped=$State.FastSkips; checks=$State.Checks
         unchangedChecks=$State.Hits; fullRefreshes=$State.FullRefreshes; metadataRefreshes=$State.MetadataRefreshes; failures=$State.Failures
         lastReason=$State.LastReason; lastError=$State.LastError; lastCheckMs=[math]::Round($State.LastCheckMs,3)
