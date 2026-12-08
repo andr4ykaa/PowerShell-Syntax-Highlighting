@@ -41,3 +41,21 @@ Both Windows PowerShell 5.1 async integration jobs timed out waiting for the fir
 - Share the relative-root predicate between the discovery key and request; use a stable worker working directory and skip Set-Location for absolute roots.
 - Capture the helper directory when loaded; use ProcessStartInfo.ArgumentList on modern .NET and quoted absolute file arguments on .NET Framework. Remove the obsolete private predicate; test the actual renderer hook. Count installer assertions dynamically.
 - Add >2 MiB protocol and malformed-file checks in both editions, a missing-cwd test and a path with spaces/apostrophe. Keep real system-module diagnostic and watchdog tests. Windows build/runtime and full user-environment performance remain unverified. Wildcard export completeness, AST, metadata coverage, profile integration, build staging and configuration policy remain open.
+
+## V0.5.5 (base 4804a6c, merged PR #8)
+
+- V0.5.4.2 acceptance evidence: 346 local checks, three real-environment probes, both CI runs, PS 5.1 visual checks and both editions' cd/lifecycle checks. PS 7.7 visual checks were not independently recorded for that build.
+- Replace single-pipeline gate with AST traversal of the current script block's execution context. Deferred scriptblock bodies are not validated against the interactive scope. Guard explicit declarations, provider writes, member invocations, parser error nodes, and compound inputs with recognized mutators, dynamic invocation or arbitrary known functions/filters; withhold semantic verdicts on uncertain input. Alias chains are taken from the imported inventory, including metadata-ineligible aliases. This is a conservative syntactic policy, not full scope/dataflow analysis.
+- Retain all baseline suites, update the formerly skipped multi-statement expectation, add AST/renderer regressions, actual binder comparison and pre-parsed benchmark. Windows execution pending.
+- Still open: arbitrary runtime effects/unknown commands, deferred scopes, wildcard exports, dynamic/function/third-party metadata, profile integration, build staging, configuration and security review. No worker/IPC/launcher redesign in this iteration.
+
+## V0.5.5.1 (AST UX review)
+
+- Filter nested AST nodes by nearest ScriptBlockAst before accumulating resolution effects. Inert scriptblock values do not poison the outer input; directly supplied callbacks retain explicit mutation barriers. Narrow parameterless ToString exceptions address the reported routine use cases without exempting arbitrary member calls.
+- Keep known names green when parameter validation is withheld; keep uncertain misses neutral. The partial-catalog policy from V0.5.4.2 is unchanged.
+- Recognize simple literal-path filesystem operations only with verified stock cmdlets/stock mkdir, absolute search roots and current FileSystem provider. Follow alias targets from inventory; include mkdir definition in fingerprint. No blanket trust of arbitrary functions. Dynamic paths, provider-qualified paths, relative search roots, pipeline input and Pop-Location remain conservative. This does not model filesystem mutation or custom method side effects.
+- Extend the AST suite by 35 assertions per edition, including real inventory and provider-gate checks. All runtime results are pending; no scanner, IPC, launcher or build redesign in this patch.
+
+## V0.5.5.2 (prompt context review)
+
+- Remove the redundant outer prompt deadline gate. Update-PshlCache refreshes provider and search-root context before its own gate; ordinary prompts do not rescan. The staged prompt body is exercised on both provider and PATH transitions with discovery not due. Ten net additional assertions per edition. Windows runtime validation pending. No claim that all alias/function mutations are visible immediately.
