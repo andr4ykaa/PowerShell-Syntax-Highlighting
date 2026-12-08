@@ -1,0 +1,46 @@
+name: VirusTotal badge
+on:
+  release:
+    types: [published]
+  schedule:
+    - cron: '17 */6 * * *'
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: virustotal-badge
+  cancel-in-progress: false
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+      - name: Fetch report for newest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VT_API_KEY: ${{ secrets.VT_API_KEY }}
+        run: python3 scripts/virustotal_badge.py "$RUNNER_TEMP/vt-badge"
+      - name: Publish endpoint
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          refs=$(git ls-remote --heads origin refs/heads/badges)
+          if [[ -n "$refs" ]]; then
+            git fetch --depth=1 origin refs/heads/badges
+            git switch -c badges FETCH_HEAD
+          else
+            git switch --orphan badges
+          fi
+          cp "$RUNNER_TEMP/vt-badge/virustotal.json" "$RUNNER_TEMP/vt-badge/virustotal.md" .
+          git add virustotal.json virustotal.md
+          if git diff --cached --quiet; then
+            echo 'Badge unchanged'
+          else
+            git commit -m 'Update VirusTotal badge'
+            git push origin HEAD:refs/heads/badges
+          fi
