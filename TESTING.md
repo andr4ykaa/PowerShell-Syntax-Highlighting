@@ -14,7 +14,7 @@ $root=Join-Path $env:TEMP ('pshl-v05-'+[guid]::NewGuid().ToString('N')); pwsh -N
 powershell.exe -NoProfile -NonInteractive -File .\tests\Test-Semantic.ps1 -Root $root; if ($LASTEXITCODE -eq 0) { pwsh -NoProfile -NonInteractive -File .\tests\Test-Semantic.ps1 -Root $root }
 ```
 
-V0.5.1 passed 45 checks per edition and V0.5.2 passed 65. V0.5.3 expects 101 checks per edition (36 additional cache regressions). These cover the cache, actual parser tokens, module version and the actual GetTokenColor method, but not terminal pixels or the full upstream test suite.
+V0.5.1 passed 45 checks per edition and V0.5.2 passed 65. V0.5.3 CI fix expects 98 semantic checks plus six real-discovery integration checks per edition. The three executable-probe assertions moved to the discovery suite, and three additional integration assertions were added. These cover the cache, actual parser tokens, module version and the actual GetTokenColor method, but not terminal pixels or the full upstream test suite.
 
 ## Interactive smoke tests
 
@@ -85,3 +85,7 @@ Run `tests/Measure-Semantic.ps1 -Root $root` on both editions. Defaults: 10 full
 Inside each isolated interactive shell, run `Get-SemanticCacheStatus`, issue several commands, and inspect the status again after at least `refreshSeconds` seconds. `skipped` and `unchangedChecks` should increase; `fullRefreshes` should not increase until a genuine invalidation or periodic full scan. Run `Update-SemanticCommandCache` to verify forced refresh. To measure a due prompt including host output, set `$global:PshlCacheState.NextCheckUtc=[datetime]::MinValue` and run `Measure-Command { $null=prompt }` in the same input line. Repeat after warming up; compare a not-due prompt, and report any visible stalls. Do not equate this synthetic invocation with keystroke latency.
 
 Default fast check: 15 s, full scan: 120 s. A file added to an unchanged PATH is discovered on the next periodic scan (or manual refresh), not immediately. Keep full scans on the active runspace to preserve scope correctness. Targets (not verified): unchanged due check P95 <= 10 ms, AST classification P95 <= 25 us; prompt gate P95 <= 5 ms. If targets fail, report the measured results rather than claiming success.
+
+## V0.5.3 CI discovery isolation
+
+Run `tests/Test-Semantic.ps1` and `tests/Test-Discovery.ps1` with `-Root $root` in both editions. The semantic suite injects a bounded name-discovery provider for cache invalidation tests; real imported inventory, metadata and C# snapshots remain exercised. The discovery suite uses the default production provider for exactly three full scans with a temporary PATH and the edition's built-in module path. The probe is not executed. Environment variables are restored in finally blocks. Full host-environment discovery performance is still measured separately by `Measure-Semantic.ps1`. Assertion timings are elapsed time since the prior assertion, not individual function timings. BEGIN/END refresh markers expose slow calls. CI limits each semantic step to three minutes and each integration step to four minutes (overall job timeout remains 20 minutes). These bounds are safety limits, not benchmark goals.

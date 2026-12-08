@@ -21,11 +21,21 @@ jobs:
         shell: pwsh
         run: .\Build.ps1 -Root "$env:RUNNER_TEMP\pshl-ci"
       - name: Run semantic checks (Windows PowerShell 5.1)
+        timeout-minutes: 3
         shell: powershell
         run: .\tests\Test-Semantic.ps1 -Root "$env:RUNNER_TEMP\pshl-ci"
       - name: Run semantic checks (PowerShell 7)
+        timeout-minutes: 3
         shell: pwsh
         run: .\tests\Test-Semantic.ps1 -Root "$env:RUNNER_TEMP\pshl-ci"
+      - name: Real discovery integration (Windows PowerShell 5.1)
+        timeout-minutes: 4
+        shell: powershell
+        run: .\tests\Test-Discovery.ps1 -Root "$env:RUNNER_TEMP\pshl-ci"
+      - name: Real discovery integration (PowerShell 7)
+        timeout-minutes: 4
+        shell: pwsh
+        run: .\tests\Test-Discovery.ps1 -Root "$env:RUNNER_TEMP\pshl-ci"
       - name: Package tested module and installer
         shell: powershell
         run: .\scripts\New-Package.ps1 -BuildRoot "$env:RUNNER_TEMP\pshl-ci" -Output "$env:RUNNER_TEMP\pshl-artifact"

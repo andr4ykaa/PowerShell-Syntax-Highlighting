@@ -118,10 +118,17 @@ function global:Get-PshlCacheInventory {
     @{ Commands=$commands; NamesKey=[string]::Join("`n",$names.ToArray()); MetadataKey=[string]::Join("`n",$details.ToArray()) }
 }
 
+function global:Get-PshlFullCommandNames {
+    # Default production provider; the deterministic cache tests can inject a bounded provider.
+    $all = @(Microsoft.PowerShell.Core\Get-Command -Name '*' -CommandType All -ErrorAction SilentlyContinue)
+    if ($all.Count -eq 0) { throw 'Empty command discovery result.' }
+    [string[]]@($all.Name)
+}
+
 function global:New-PshlCacheState {
-    param([Parameter(Mandatory=$true)][hashtable]$Settings)
+    param([Parameter(Mandatory=$true)][hashtable]$Settings, [scriptblock]$FullDiscovery = { param($Inventory) Get-PshlFullCommandNames })
     @{
-        Settings=$Settings; Initialized=$false; NextCheckUtc=[datetime]::MinValue; LastFullUtc=[datetime]::MinValue
+        Settings=$Settings; FullDiscovery=$FullDiscovery; Initialized=$false; NextCheckUtc=[datetime]::MinValue; LastFullUtc=[datetime]::MinValue
         LastCheckUtc=[datetime]::MinValue; LastMetadataUtc=[datetime]::MinValue; LastError=$null
         NamesKey=''; MetadataKey=''; Path=$null; ModulePath=$null; PathExt=$null; Validate=$null
         Memo=@{}; MetadataRows=0; FastSkips=0; Checks=0; Hits=0; FullRefreshes=0; MetadataRefreshes=0; Failures=0
@@ -148,9 +155,8 @@ function global:Update-PshlCache {
         $reason = if ($Force) {'forced'} elseif (!$State.Initialized) {'initial'} elseif ($environmentChanged) {'environment'} elseif ($namesChanged) {'imported-names'} elseif (($now - $State.LastFullUtc).TotalSeconds -ge $settings.fullRefreshSeconds) {'periodic'} else {''}
         if ($reason) {
             $stageTimer = [Diagnostics.Stopwatch]::StartNew()
-            $all = @(Microsoft.PowerShell.Core\Get-Command -Name '*' -CommandType All -ErrorAction SilentlyContinue)
-            if ($all.Count -eq 0) { throw 'Empty command discovery result.' }
-            $names = [string[]]@($all.Name)
+            $names = [string[]]@(& $State.FullDiscovery $inventory)
+            if ($names.Count -eq 0) { throw 'Empty command discovery result.' }
             $null = $type::SetSemanticCommandNames($names)
             $stageTimer.Stop()
             $State.LastFullMs = $stageTimer.Elapsed.TotalMilliseconds
