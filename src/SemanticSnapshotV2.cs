@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Reflection;
 using System.Management.Automation.Language;
 using System.Text.RegularExpressions;
 
@@ -151,7 +152,7 @@ namespace Microsoft.PowerShell
             return snapshot.Names.Count > 0 ? _options._errorColor : _options._commandColor;
         }
         // Metadata and prefix matches are built off the render path.
-        private enum ParameterVerdict { Valid, Unknown, Ambiguous }
+        private enum ParameterVerdict { Valid, Unknown, Ambiguous, Uncertain }
         private sealed class PrefixMatch
         {
             private string first, firstFormal;
@@ -168,11 +169,14 @@ namespace Microsoft.PowerShell
         }
         private sealed class ParameterMetadata
         {
+            public bool Complete = true;
             public readonly HashSet<string> Exact = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             public readonly Dictionary<string, PrefixMatch> Prefixes = new Dictionary<string, PrefixMatch>(StringComparer.OrdinalIgnoreCase);
             public ParameterVerdict Classify(string name)
             {
+                // Incomplete metadata cannot prove a miss or an ambiguous prefix.
                 if (Exact.Contains(name)) return ParameterVerdict.Valid;
+                if (!Complete) return ParameterVerdict.Uncertain;
                 PrefixMatch match;
                 if (!Prefixes.TryGetValue(name, out match)) return ParameterVerdict.Unknown;
                 return match.Ambiguous ? ParameterVerdict.Ambiguous : ParameterVerdict.Valid;
@@ -183,6 +187,69 @@ namespace Microsoft.PowerShell
         private HashSet<int> _semanticAmbiguousParameterOffsets;
         private static volatile string _semanticAmbiguousColor = "\u001b[93m";
         private static readonly Regex SemanticParameterName = new Regex(@"^[A-Za-z][A-Za-z0-9_-]*$", RegexOptions.CultureInvariant);
+
+        // A process-local identity for immutable function ASTs, not a source hash.
+        // Weak keys avoid retaining removed/redefined functions or their source.
+        // A different AST conservatively invalidates even identical source text.
+        private sealed class FunctionDefinitionIdentity
+        {
+            public readonly string Id;
+            public FunctionDefinitionIdentity(long id) { Id = id.ToString(System.Globalization.CultureInfo.InvariantCulture); }
+        }
+        private static long _semanticNextFunctionDefinitionId;
+        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Ast, FunctionDefinitionIdentity>
+            SemanticFunctionDefinitionIds = new System.Runtime.CompilerServices.ConditionalWeakTable<Ast, FunctionDefinitionIdentity>();
+        private static FunctionDefinitionIdentity NewSemanticFunctionDefinitionId(Ast ast)
+        {
+            return new FunctionDefinitionIdentity(System.Threading.Interlocked.Increment(ref _semanticNextFunctionDefinitionId));
+        }
+        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Ast, FunctionDefinitionIdentity>.CreateValueCallback
+            SemanticFunctionDefinitionIdFactory = NewSemanticFunctionDefinitionId;
+        public static string GetSemanticFunctionDefinitionId(Ast ast)
+        {
+            if (ast == null) return string.Empty;
+            if (ast.Parent is FunctionDefinitionAst) ast = ast.Parent;
+            return SemanticFunctionDefinitionIds.GetValue(ast, SemanticFunctionDefinitionIdFactory).Id;
+        }
+
+        // Called only during metadata refresh, never from Render/GetTokenColor.
+        // CustomAttributeData reads declarations without invoking constructors,
+        // property getters or IDynamicParameters.GetDynamicParameters().
+        public static string[] GetSemanticReflectedParameterRows(Type type)
+        {
+            var rows = new List<string>();
+            if (type == null) return rows.ToArray();
+            const BindingFlags flags = BindingFlags.Public | BindingFlags.Instance;
+            foreach (var property in type.GetProperties(flags)) AddReflectedParameterRows(property, rows);
+            foreach (var field in type.GetFields(flags)) AddReflectedParameterRows(field, rows);
+            return rows.ToArray();
+        }
+
+        private static void AddReflectedParameterRows(MemberInfo member, List<string> rows)
+        {
+            if (!SemanticParameterName.IsMatch(member.Name)) return;
+            var attributes = member.GetCustomAttributesData();
+            bool parameter = false;
+            foreach (var attribute in attributes)
+                if (attribute.AttributeType == typeof(System.Management.Automation.ParameterAttribute)) { parameter = true; break; }
+            if (!parameter) return;
+            rows.Add(member.Name + "|" + member.Name + "|formal");
+            foreach (var attribute in attributes)
+            {
+                if (attribute.AttributeType != typeof(System.Management.Automation.AliasAttribute)) continue;
+                foreach (var argument in attribute.ConstructorArguments)
+                {
+                    var aliases = argument.Value as IList<CustomAttributeTypedArgument>;
+                    if (aliases == null) continue;
+                    foreach (var alias in aliases)
+                    {
+                        string name = alias.Value as string;
+                        if (name != null && SemanticParameterName.IsMatch(name))
+                            rows.Add(name + "|" + member.Name + "|formal");
+                    }
+                }
+            }
+        }
 
         public static void SetSemanticAmbiguousColor(ConsoleColor color)
         {
@@ -195,14 +262,25 @@ namespace Microsoft.PowerShell
 
         // Rows: command|spelling|canonical|formal/common. Legacy two-field rows
         // remain supported for the existing API and regression fixtures.
+        // command|!partial marks an incomplete record; it dominates any rows.
         public static int SetSemanticParameterNames(string[] entries)
         {
             var snapshot = new Dictionary<string, ParameterMetadata>(StringComparer.OrdinalIgnoreCase);
             if (entries != null)
             {
+                // Read completeness first: partial commands do not need prefix
+                // tables, and a late marker must not change earlier verdicts.
                 foreach (string entry in entries)
                 {
-                    if (entry == null) continue;
+                    const string marker = "|!partial";
+                    if (entry == null || !entry.EndsWith(marker, StringComparison.Ordinal)) continue;
+                    string command = entry.Substring(0, entry.Length - marker.Length);
+                    if (!SemanticNameV2.IsMatch(command)) continue;
+                    snapshot[command] = new ParameterMetadata { Complete = false };
+                }
+                foreach (string entry in entries)
+                {
+                    if (entry == null || entry.EndsWith("|!partial", StringComparison.Ordinal)) continue;
                     string[] parts = entry.Split('|');
                     if (parts.Length != 2 && parts.Length != 4) continue;
                     string command = parts[0], name = parts[1];
@@ -217,6 +295,7 @@ namespace Microsoft.PowerShell
                         snapshot.Add(command, metadata);
                     }
                     metadata.Exact.Add(name);
+                    if (!metadata.Complete) continue;
                     for (int length = 1; length <= name.Length; length++)
                     {
                         string prefix = name.Substring(0, length);
@@ -238,6 +317,16 @@ namespace Microsoft.PowerShell
         {
             var snapshot = _semanticParameterNames;
             return snapshot == null ? 0 : snapshot.Count;
+        }
+
+        public static int SemanticPartialParameterCommandCount()
+        {
+            var snapshot = _semanticParameterNames;
+            int count = 0;
+            if (snapshot != null)
+                foreach (var metadata in snapshot.Values)
+                    if (!metadata.Complete) count++;
+            return count;
         }
 
         // A separate immutable resolution map covers aliases and function/filter
@@ -389,7 +478,7 @@ namespace Microsoft.PowerShell
         private static bool IsDateToString(InvokeMemberExpressionAst member,
             Dictionary<string, ParameterMetadata> metadata, Dictionary<string, string> aliases)
         {
-            if (member.Static || (member.Arguments != null && member.Arguments.Count != 0) || metadata == null || !metadata.ContainsKey("Get-Date") ||
+            if (member.Static || (member.Arguments != null && member.Arguments.Count != 0) || metadata == null || !metadata.ContainsKey("Get-Date") || !metadata["Get-Date"].Complete ||
                 (aliases != null && aliases.ContainsKey("Get-Date"))) return false;
             var method = member.Member as StringConstantExpressionAst;
             var receiver = member.Expression as ParenExpressionAst;
