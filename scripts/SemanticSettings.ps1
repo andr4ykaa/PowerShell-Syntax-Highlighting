@@ -1,4 +1,4 @@
-# Loaded only by the isolated launcher (and its tests).
+# Loaded by isolated launcher, profile activation, and tests.
 # The helpers are global; capture their source directory in the same scope.
 $global:PshlDiscoveryScriptRoot = $PSScriptRoot
 function global:Read-PshlSettings {

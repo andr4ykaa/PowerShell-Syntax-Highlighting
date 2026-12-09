@@ -27,7 +27,7 @@ try {
     foreach ($entry in $zip.Entries) {
         $name = $entry.FullName.Replace('\','/')
         $relative = $name.TrimEnd('/')
-        if (!$relative -or $name.StartsWith('/') -or ($relative -notmatch '^(Start\.ps1|Uninstall\.ps1|modules(?:/PSReadLine(?:/[A-Za-z0-9_.-]+)*)?)$')) { throw "Unexpected archive entry: $name" }
+        if (!$relative -or $name.StartsWith('/') -or ($relative -notmatch '^(Start\.ps1|Enable\.ps1|ModulePath\.ps1|Uninstall\.ps1|modules(?:/PSReadLine(?:/[A-Za-z0-9_.-]+)*)?)$')) { throw "Unexpected archive entry: $name" }
         foreach ($part in $relative.Split('/')) {
             if ($part -in @('.','..') -or $part.EndsWith('.') -or $part -match '^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)') { throw "Unsafe archive entry: $name" }
         }
@@ -42,7 +42,7 @@ try {
             try { $inputStream.CopyTo($outputStream) } finally { $outputStream.Dispose() }
         } finally { $inputStream.Dispose() }
     }
-    foreach ($file in @('Start.ps1','Uninstall.ps1','modules\PSReadLine\PSReadLine.psd1','modules\PSReadLine\PSReadLine.psm1','modules\PSReadLine\SemanticSettings.ps1','modules\PSReadLine\DiscoveryWorker.ps1','modules\PSReadLine\Microsoft.PowerShell.PSReadLine.dll','modules\PSReadLine\Microsoft.PowerShell.Pager.dll','modules\PSReadLine\netstd\Microsoft.PowerShell.PSReadLine.Polyfiller.dll','modules\PSReadLine\net6plus\Microsoft.PowerShell.PSReadLine.Polyfiller.dll','modules\PSReadLine\License.txt')) {
+    foreach ($file in @('Start.ps1','Enable.ps1','ModulePath.ps1','Uninstall.ps1','modules\PSReadLine\PSReadLine.psd1','modules\PSReadLine\PSReadLine.psm1','modules\PSReadLine\SemanticSettings.ps1','modules\PSReadLine\DiscoveryWorker.ps1','modules\PSReadLine\Microsoft.PowerShell.PSReadLine.dll','modules\PSReadLine\Microsoft.PowerShell.Pager.dll','modules\PSReadLine\netstd\Microsoft.PowerShell.PSReadLine.Polyfiller.dll','modules\PSReadLine\net6plus\Microsoft.PowerShell.PSReadLine.Polyfiller.dll','modules\PSReadLine\License.txt')) {
         if (!(Test-Path -LiteralPath (Join-Path $stage $file) -PathType Leaf)) { throw "Incomplete package: $file" }
     }
     [IO.File]::WriteAllText((Join-Path $stage '.pshl-installation'), 'PowerShell-Syntax-Highlighting/v1:' + $actual.ToLowerInvariant())

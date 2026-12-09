@@ -1,3 +1,5 @@
+[CmdletBinding()]
+param([switch]$UseProfile,[switch]$PreserveColors)
 $ErrorActionPreference = 'Stop'
 if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT -or ($PSVersionTable.PSEdition -eq 'Core' -and $PSVersionTable.PSVersion -lt [version]'7.3')) { throw 'Use Windows PowerShell 5.1 or PowerShell 7.3+ on Windows.' }
 $exe = Join-Path $PSHOME $(if ($PSVersionTable.PSEdition -eq 'Core') { 'pwsh.exe' } else { 'powershell.exe' })
@@ -5,7 +7,32 @@ $old = $env:PSModulePath
 $oldOriginal = $env:PSRL_SEMANTIC_ORIGINAL_PATH
 $oldRoot = $env:PSRL_SEMANTIC_MODULE_ROOT
 $config = $null
+. (Join-Path $PSScriptRoot 'ModulePath.ps1')
 try {
+    if ($UseProfile) {
+        # Core skips automatic PSReadLine import with a session configuration.
+        # Import our exact manifest in initial session state, then let ConsoleHost
+        # run its normal profiles before the activation command. Desktop uses
+        # its normal startup module resolution; Enable refuses any stock DLL.
+        $moduleRoot=Join-Path $PSScriptRoot 'modules'
+        $manifest=Join-Path $moduleRoot 'PSReadLine\PSReadLine.psd1'
+        $enable=Join-Path $PSScriptRoot 'Enable.ps1'
+        $command="try { & '" + $enable.Replace("'","''") + "'" + $(if (!$PreserveColors) { ' -ApplyColors' }) + " } catch { Write-Warning ('PSHL activation failed: ' + `$_.Exception.Message) }"
+        $encoded=[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
+        if ($PSVersionTable.PSEdition -eq 'Core') {
+            $config=Join-Path ([IO.Path]::GetTempPath()) ('psrl-semantic-profile-'+[guid]::NewGuid().ToString('N')+'.pssc')
+            # Use a typed string array: the cmdlet serializer requires actual CLR strings
+            # or hashtables, and does not unwrap PSObject array elements.
+            New-PSSessionConfigurationFile -Path $config -SessionType Default -ModulesToImport ([string[]]@($manifest)) -ErrorAction Stop
+        }
+        if ($config) { $command="try { [IO.File]::Delete('" + $config.Replace("'","''") + "') } catch { Write-Warning ('PSHL startup config cleanup: ' + `$_.Exception.Message) }; " + $command }
+        $encoded=[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
+        $env:PSModulePath=Join-PshlModulePath -Roots @($moduleRoot,$old,(Join-Path $PSHOME 'Modules'))
+        if ($config) { & $exe -NoLogo -ConfigurationFile $config -NoExit -EncodedCommand $encoded }
+        else { & $exe -NoLogo -NoExit -EncodedCommand $encoded }
+        return
+    }
+    if ($PreserveColors) { throw '-PreserveColors requires -UseProfile.' }
     $env:PSRL_SEMANTIC_ORIGINAL_PATH = $old
     $env:PSRL_SEMANTIC_MODULE_ROOT = Join-Path $PSScriptRoot 'modules'
     $env:PSModulePath = $env:PSRL_SEMANTIC_MODULE_ROOT
@@ -17,7 +44,8 @@ try {
         $type = [Microsoft.PowerShell.PSConsoleReadLine]
         if (!$type.GetMethod('SetSemanticCommandNames') -or !$type.GetMethod('SetSemanticParameterNames') -or ![string]::Equals($type.Assembly.Location, (Join-Path $env:PSRL_SEMANTIC_MODULE_ROOT 'PSReadLine\Microsoft.PowerShell.PSReadLine.dll'), [StringComparison]::OrdinalIgnoreCase)) { throw ('Wrong assembly: ' + $type.Assembly.Location) }
         . (Join-Path $env:PSRL_SEMANTIC_MODULE_ROOT 'PSReadLine\SemanticSettings.ps1')
-        $env:PSModulePath += ';' + $env:PSRL_SEMANTIC_ORIGINAL_PATH + ';' + (Join-Path $PSHOME 'Modules')
+        . (Join-Path (Split-Path $env:PSRL_SEMANTIC_MODULE_ROOT -Parent) 'ModulePath.ps1')
+        $env:PSModulePath = Join-PshlModulePath -Roots @($env:PSModulePath,$env:PSRL_SEMANTIC_ORIGINAL_PATH,(Join-Path $PSHOME 'Modules'))
         Remove-Item Env:PSRL_SEMANTIC_ORIGINAL_PATH,Env:PSRL_SEMANTIC_MODULE_ROOT -ErrorAction SilentlyContinue
         $global:PshlSettings = Read-PshlSettings
         $type::SetSemanticAmbiguousColor([ConsoleColor]$global:PshlSettings.ambiguousParameterColor)
@@ -55,6 +83,8 @@ try {
         # ConsoleHost skips its automatic PSReadLine import when a session configuration is supplied.
         $config = Join-Path ([IO.Path]::GetTempPath()) ('psrl-semantic-' + [guid]::NewGuid().ToString('N') + '.pssc')
         New-PSSessionConfigurationFile -Path $config -SessionType Default -ErrorAction Stop
+        $command="try { [IO.File]::Delete('" + $config.Replace("'","''") + "') } catch { Write-Warning ('PSHL startup config cleanup: ' + `$_.Exception.Message) }; " + $cmd.ToString()
+        $encoded=[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
         & $exe -NoLogo -NoProfile -ConfigurationFile $config -NoExit -EncodedCommand $encoded
     } else {
         & $exe -NoLogo -NoProfile -NoExit -EncodedCommand $encoded

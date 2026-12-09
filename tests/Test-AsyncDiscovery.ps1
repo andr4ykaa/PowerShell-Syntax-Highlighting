@@ -72,6 +72,7 @@ try {
     Assert-Equal ($type::IsSemanticCommandKnown('Get-Process')) $true 'main command present before complete catalog'
     Assert-Equal (Get-CommandTokenColor 'Get-Process') ($type::GetOptions().CommandColor) 'known command colored before completion'
     Assert-Equal (Get-CommandTokenColor 'pshlunknown918273') ($type::GetOptions().DefaultTokenColor) 'unknown stays neutral before completion'
+    Assert-Equal ($type::IsSemanticCommandKnown('pshlunknown918273')) $false 'syntax fallback does not mark unknown as known'
     Complete-Catalog $state
     Assert-Equal ($type::IsSemanticCommandKnown('pshlasyncfirst918273')) $true 'external command discovered'
     Assert-Equal ($type::IsSemanticCommandKnown('pshlasyncscript918273.ps1')) $true 'external PowerShell script discovered'
