@@ -16,6 +16,9 @@ $oldPath=$env:PATH; $oldModulePath=$env:PSModulePath; $oldLocalAppData=$env:LOCA
 $dir=Join-Path ([IO.Path]::GetTempPath()) ('pshl-profile-test-'+[guid]::NewGuid().ToString('N'))
 $oldPrompt=(Get-Command prompt -CommandType Function).ScriptBlock
 $exe=Join-Path $PSHOME $(if ($PSVersionTable.PSEdition -eq 'Core') {'pwsh.exe'} else {'powershell.exe'})
+$lastExitCodeVariable=Microsoft.PowerShell.Utility\Get-Variable -Name LASTEXITCODE -Scope Global -ErrorAction Ignore
+$hadLastExitCode=$null -ne $lastExitCodeVariable
+$originalLastExitCode=if ($hadLastExitCode) { $lastExitCodeVariable.Value }
 function Quote-PshlTestLiteral([string]$value) { "'"+$value.Replace("'","''")+"'" }
 function Invoke-PshlTestChild([string]$code,[string]$config) {
     # Make terminating exceptions visible even when EncodedCommand uses CLIXML
@@ -190,13 +193,20 @@ Disable-SemanticHighlighting
     & $module { Invoke-PshlProfileReadLine }
     Assert-True ($field.GetValue($null)) 'input hook restores filesystem context'
     $callback=$global:PshlProfileBeforeReadLine
+    $testLastExitCodeVariable=Microsoft.PowerShell.Utility\Get-Variable -Name LASTEXITCODE -Scope Global -ErrorAction Ignore
+    $testHadLastExitCode=$null -ne $testLastExitCodeVariable
+    $testOriginalLastExitCode=if ($testHadLastExitCode) { $testLastExitCodeVariable.Value }
     $global:LASTEXITCODE=73
     try {
         $global:PshlProfileBeforeReadLine={ $global:LASTEXITCODE=99; 'discard me' }
         $output=@(& $module { Invoke-PshlProfileReadLine })
         Assert-True ($global:LASTEXITCODE -eq 73) 'input hook preserves LASTEXITCODE'
         Assert-True ($output.Count -eq 0) 'input hook suppresses callback output'
-    } finally { $global:PshlProfileBeforeReadLine=$callback }
+    } finally {
+        $global:PshlProfileBeforeReadLine=$callback
+        if ($testHadLastExitCode) { $global:LASTEXITCODE=$testOriginalLastExitCode }
+        else { Microsoft.PowerShell.Utility\Remove-Variable -Name LASTEXITCODE -Scope Global -Force -ErrorAction SilentlyContinue }
+    }
     Disable-SemanticHighlighting
     Assert-True (!$state.Worker -and !$global:PshlProfileRegistration.State) 'disable stops worker and clears registration state'
     Assert-True (!$global:PshlProfileRegistration.CleanupPending -and $null -eq $global:PshlProfileRegistration.PendingState) 'disable leaves no cleanup pending'
@@ -262,9 +272,15 @@ Disable-SemanticHighlighting
         Assert-True (@(Get-ChildItem -LiteralPath $dir -Filter 'psrl-semantic-*.pssc' -File -ErrorAction SilentlyContinue).Count -eq 0) 'launcher leaves no temporary PSSC'
     }
     Write-Host "$script:passed profile integration checks passed"
+    exit 0
+} catch {
+    Write-Error -ErrorAction Continue $_
+    exit 1
 } finally {
     if (Get-Variable -Name PshlProfileRegistration -Scope Global -ErrorAction Ignore) { try { Disable-SemanticHighlighting } catch { Write-Warning $_ } }
     Set-Item Function:global:prompt -Value $oldPrompt
     $env:PATH=$oldPath; $env:PSModulePath=$oldModulePath; $env:LOCALAPPDATA=$oldLocalAppData
     if (Test-Path -LiteralPath $dir) { [IO.Directory]::Delete($dir,$true) }
+    if ($hadLastExitCode) { $global:LASTEXITCODE=$originalLastExitCode }
+    else { Microsoft.PowerShell.Utility\Remove-Variable -Name LASTEXITCODE -Scope Global -Force -ErrorAction SilentlyContinue }
 }
