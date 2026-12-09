@@ -33,12 +33,114 @@ function global:Read-PshlSettings {
     } catch { Write-Warning "Invalid PSHL settings; using defaults. $($_.Exception.Message)"; return $defaults }
 }
 
+function global:Get-PshlFunctionDefinitionKey {
+    param([System.Management.Automation.FunctionInfo]$Command)
+    [Microsoft.PowerShell.PSConsoleReadLine]::GetSemanticFunctionDefinitionId($Command.ScriptBlock.Ast)
+}
+
+# Only inspect literal AST nodes. Never evaluate attribute arguments or resolve
+# arbitrary attribute/type names through the runtime during metadata collection.
+function global:Test-PshlBooleanAttributeArgument {
+    param([System.Management.Automation.Language.NamedAttributeArgumentAst]$Argument)
+    $Argument.ExpressionOmitted -or ($Argument.Argument -is [System.Management.Automation.Language.VariableExpressionAst] -and $Argument.Argument.VariablePath.UserPath -in @('true','false'))
+}
+
+# This is a conservative name-binding grammar, not validation of argument values.
+# Unsupported options, user attributes/types and dynamicparam stay partial.
+function global:Get-PshlFunctionParameterRows {
+    param([System.Management.Automation.FunctionInfo]$Command,[string[]]$CommonRows,[string[]]$ShouldProcessRows)
+    $ast=$Command.ScriptBlock.Ast
+    $header=@()
+    if ($ast -is [System.Management.Automation.Language.FunctionDefinitionAst]) { $header=@($ast.Parameters | Where-Object { $null -ne $_ }); $ast=$ast.Body }
+    elseif ($ast.Parent -is [System.Management.Automation.Language.FunctionDefinitionAst]) { $header=@($ast.Parent.Parameters | Where-Object { $null -ne $_ }) }
+    if ($ast -isnot [System.Management.Automation.Language.ScriptBlockAst]) { return }
+    $rows=[Collections.Generic.List[string]]::new()
+    $advanced=$false; $safe=$true; $shouldProcess=$false
+    if ($ast.DynamicParamBlock -or $header.Count -gt 0) { $safe=$false }
+    $parameters=@($header | Where-Object { $null -ne $_ })
+    if ($ast.ParamBlock) {
+        $parameters+=@($ast.ParamBlock.Parameters | Where-Object { $null -ne $_ })
+        foreach ($attribute in $ast.ParamBlock.Attributes) {
+            if ($attribute.TypeName.FullName -in @('CmdletBinding','CmdletBindingAttribute','System.Management.Automation.CmdletBindingAttribute')) {
+                if ($advanced -or $attribute.PositionalArguments.Count) { $safe=$false }
+                $advanced=$true
+                foreach ($option in $attribute.NamedArguments) {
+                    switch ($option.ArgumentName) {
+                        'SupportsShouldProcess' {
+                            if (!(Test-PshlBooleanAttributeArgument $option)) { $safe=$false }
+                            elseif ($option.ExpressionOmitted -or $option.Argument.VariablePath.UserPath -ieq 'true') { $shouldProcess=$true }
+                        }
+                        'PositionalBinding' { if (!(Test-PshlBooleanAttributeArgument $option)) { $safe=$false } }
+                        'DefaultParameterSetName' { if ($option.ExpressionOmitted -or $option.Argument -isnot [System.Management.Automation.Language.StringConstantExpressionAst]) { $safe=$false } }
+                        default { $safe=$false }
+                    }
+                }
+            } else { $safe=$false }
+        }
+    }
+    foreach ($parameter in $parameters) {
+        $name=$parameter.Name.VariablePath.UserPath
+        if ($name -notmatch '^[A-Za-z][A-Za-z0-9_-]*$') { $safe=$false; continue }
+        $rows.Add("$name|$name|formal")
+        foreach ($attribute in $parameter.Attributes) {
+            if ($attribute -is [System.Management.Automation.Language.TypeConstraintAst]) {
+                # Do not resolve arbitrary user types or construct attributes.
+                if ($attribute.TypeName.FullName -notin @('string','int','long','bool','switch','object','double','decimal','string[]','int[]','object[]','System.String','System.Int32','System.Boolean','System.Object','System.Management.Automation.SwitchParameter')) { $safe=$false }
+                continue
+            }
+            if ($attribute -isnot [System.Management.Automation.Language.AttributeAst]) { $safe=$false; continue }
+            $kind=$attribute.TypeName.FullName
+            if ($kind -in @('Alias','AliasAttribute','System.Management.Automation.AliasAttribute')) {
+                if ($attribute.NamedArguments.Count) { $safe=$false }
+                foreach ($arg in $attribute.PositionalArguments) {
+                    if ($arg -isnot [System.Management.Automation.Language.StringConstantExpressionAst] -or $arg.Value -notmatch '^[A-Za-z][A-Za-z0-9_-]*$') { $safe=$false; continue }
+                    $rows.Add("$($arg.Value)|$name|formal")
+                }
+            } elseif ($kind -in @('Parameter','ParameterAttribute','System.Management.Automation.ParameterAttribute')) {
+                if ($attribute.PositionalArguments.Count) { $safe=$false }
+                foreach ($option in $attribute.NamedArguments) {
+                    switch ($option.ArgumentName) {
+                        { $_ -in @('Mandatory','ValueFromPipeline','ValueFromPipelineByPropertyName') } { if (!(Test-PshlBooleanAttributeArgument $option)) { $safe=$false }; break }
+                        'Position' { if ($option.ExpressionOmitted -or $option.Argument -isnot [System.Management.Automation.Language.ConstantExpressionAst] -or $option.Argument.Value -isnot [int]) { $safe=$false } }
+                        { $_ -in @('ParameterSetName','HelpMessage') } { if ($option.ExpressionOmitted -or $option.Argument -isnot [System.Management.Automation.Language.StringConstantExpressionAst]) { $safe=$false }; break }
+                        # ValueFromRemainingArguments, unknown options: conservative.
+                        default { $safe=$false }
+                    }
+                }
+            } elseif ($kind -in @('ValidateSet','ValidateSetAttribute','System.Management.Automation.ValidateSetAttribute')) {
+                if (!$attribute.PositionalArguments.Count) { $safe=$false }
+                foreach ($arg in $attribute.PositionalArguments) { if ($arg -isnot [System.Management.Automation.Language.StringConstantExpressionAst]) { $safe=$false } }
+                foreach ($option in $attribute.NamedArguments) { if ($option.ArgumentName -ine 'IgnoreCase' -or !(Test-PshlBooleanAttributeArgument $option)) { $safe=$false } }
+            } elseif ($kind -in @('ValidateNotNull','ValidateNotNullAttribute','System.Management.Automation.ValidateNotNullAttribute','ValidateNotNullOrEmpty','ValidateNotNullOrEmptyAttribute','System.Management.Automation.ValidateNotNullOrEmptyAttribute')) {
+                if ($attribute.PositionalArguments.Count -or $attribute.NamedArguments.Count) { $safe=$false }
+            } else { $safe=$false }
+        }
+    }
+    if ($advanced) {
+        foreach ($row in $CommonRows) { $rows.Add($row) }
+        if ($shouldProcess) {
+            if (!$ShouldProcessRows.Count) { $safe=$false }
+            foreach ($row in $ShouldProcessRows) { $rows.Add($row) }
+        }
+    }
+    # Ambiguous declarations (including collisions with common names/aliases)
+    # may themselves be rejected by the binder. Do not claim completeness.
+    if ($safe -and $advanced) {
+        $spellings=@{}
+        foreach ($row in $rows) {
+            $parts=$row.Split('|')
+            if ($spellings.ContainsKey($parts[0]) -and $spellings[$parts[0]] -ine ($parts[1]+'|'+$parts[2])) { $safe=$false; break }
+            $spellings[$parts[0]]=$parts[1]+'|'+$parts[2]
+        }
+    }
+    if (!$advanced -or !$safe -or !$CommonRows.Count) { if ($rows.Count -or $ast.DynamicParamBlock) { $rows.Add('!partial') } }
+    $rows.ToArray()
+}
+
 function global:Get-PshlStaticParameterSpecs {
     param([object[]]$Commands, [hashtable]$MetadataCache)
     if (!$PSBoundParameters.ContainsKey('Commands')) { $Commands = @(Microsoft.PowerShell.Core\Get-Command -Name '*' -ListImported -All -CommandType Alias,Function,Filter,Cmdlet -ErrorAction Stop) }
     if ($null -eq $MetadataCache) { $MetadataCache = @{} }
-    # Inspect only already-imported commands. Never resolve a name from typed input.
-    # Ignore all duplicate names, including shadowed cmdlets and aliases.
     $byName = @{}
     foreach ($cmd in $commands) {
         if ($cmd.Name -notmatch '^[\p{L}\p{N}_][\p{L}\p{N}_.-]*$') { continue }
@@ -51,41 +153,77 @@ function global:Get-PshlStaticParameterSpecs {
     $metadata = @{}
     foreach ($name in $byName.Keys) {
         $cmd = $byName[$name]
-        if ($cmd -isnot [System.Management.Automation.CmdletInfo] -or $cmd.ModuleName -notin $modules) { continue }
+        if ($cmd -isnot [System.Management.Automation.CmdletInfo] -or !$cmd.ImplementingType) { continue }
         try {
-            if (!$cmd.ImplementingType -or $dynamicInterface.IsAssignableFrom($cmd.ImplementingType)) { continue }
             $cached = $MetadataCache[$name]
             if ($null -ne $cached -and $cached.Type -eq $cmd.ImplementingType -and $cached.ModulePath -ceq $cmd.Module.Path) {
-                $metadata[$name] = $cached.Rows
-                continue
+                $metadata[$name] = $cached.Rows; continue
             }
-            $parameters = $cmd.Parameters
-            if (!$parameters -or $parameters.Count -eq 0) { continue }
             $rows = [Collections.Generic.List[string]]::new()
-            $complete = $true
-            foreach ($param in $parameters.Values) {
-                # Avoid partial metadata: a missing name could cause a false error.
-                if ($param.Name -notmatch '^[A-Za-z][A-Za-z0-9_-]*$') { $complete = $false; break }
-                $kind = if ($param.Name -in $common) { 'common' } else { 'formal' }
-                foreach ($spelling in @($param.Name) + @($param.Aliases)) {
-                    if ([string]::IsNullOrEmpty($spelling)) { continue }
-                    if ($spelling -notmatch '^[A-Za-z][A-Za-z0-9_-]*$') { $complete = $false; break }
-                    $rows.Add("$spelling|$($param.Name)|$kind")
+            $assemblyName=$cmd.ImplementingType.Assembly.GetName().Name
+            $assembly=$cmd.ImplementingType.Assembly
+            $stockAssembly=$assemblyName -in @('System.Management.Automation','Microsoft.PowerShell.Commands.Management','Microsoft.PowerShell.Commands.Utility','Microsoft.PowerShell.Commands.Diagnostics','Microsoft.PowerShell.Security','Microsoft.PowerShell.ConsoleHost')
+            $stockAssembly=$stockAssembly -and ($assembly.GlobalAssemblyCache -or ([string]$assembly.Location).StartsWith($PSHOME.TrimEnd([char[]]@([char]92,[char]47))+'\',[StringComparison]::OrdinalIgnoreCase))
+            $complete = $stockAssembly -and $cmd.ModuleName -in $modules -and !$dynamicInterface.IsAssignableFrom($cmd.ImplementingType)
+            if ($complete) {
+                # Retain the existing trusted static built-in path; never use
+                # .Parameters on dynamic cmdlets or arbitrary third-party code.
+                $parameters = $cmd.Parameters
+                if (!$parameters -or $parameters.Count -eq 0) { continue }
+                foreach ($param in $parameters.Values) {
+                    if ($param.Name -notmatch '^[A-Za-z][A-Za-z0-9_-]*$') { $complete = $false; continue }
+                    $kind = if ($param.Name -in $common) { 'common' } else { 'formal' }
+                    foreach ($spelling in @($param.Name) + @($param.Aliases)) {
+                        if ([string]::IsNullOrEmpty($spelling)) { continue }
+                        if ($spelling -notmatch '^[A-Za-z][A-Za-z0-9_-]*$') { $complete = $false; continue }
+                        $rows.Add("$spelling|$($param.Name)|$kind")
+                    }
                 }
-                if (!$complete) { break }
+            } else {
+                foreach ($row in @([Microsoft.PowerShell.PSConsoleReadLine]::GetSemanticReflectedParameterRows($cmd.ImplementingType))) { $rows.Add($row) }
             }
-            if ($complete -and $rows.Count -gt 0) {
+            if (!$complete) { $rows.Add('!partial') }
+            if ($rows.Count) {
                 $metadata[$name] = $rows.ToArray()
                 $MetadataCache[$name] = @{ Type=$cmd.ImplementingType; ModulePath=$cmd.Module.Path; Rows=$metadata[$name] }
             }
         } catch { continue }
     }
-    # Prune removed or shadowed cmdlets, keeping the memo bounded.
-    foreach ($name in @($MetadataCache.Keys)) { if (!$metadata.ContainsKey($name)) { $MetadataCache.Remove($name) } }
-    foreach ($name in $metadata.Keys) {
-        foreach ($row in $metadata[$name]) { "$name|$row" }
+    # Use actual edition-specific common spellings (including aliases) from
+    # the existing complete Get-Process record; otherwise functions stay partial.
+    $commonRows=[string[]]@()
+    if ($metadata.ContainsKey('Get-Process') -and '!partial' -notin $metadata['Get-Process']) {
+        $commonRows=[string[]]@($metadata['Get-Process'] | Where-Object { $_ -match '\|common$' -and $_ -notmatch '\|(WhatIf|Confirm)\|common$' })
     }
-    # Follow alias definitions within the captured map; no autoload or invocation.
+    foreach ($name in @($metadata.Keys)) {
+        if ('!partial' -in $metadata[$name]) { $metadata[$name]=[string[]](@($metadata[$name])+@($commonRows)) }
+    }
+    $shouldProcessRows=[string[]]@()
+    if ($metadata.ContainsKey('Stop-Process') -and '!partial' -notin $metadata['Stop-Process']) {
+        $candidate=[string[]]@($metadata['Stop-Process'] | Where-Object { $_ -match '\|(WhatIf|Confirm)\|common$' })
+        if ($candidate -contains 'WhatIf|WhatIf|common' -and $candidate -contains 'Confirm|Confirm|common') { $shouldProcessRows=$candidate }
+    }
+    $commonKey=[string]::Join("`n",[string[]]@($commonRows + $shouldProcessRows))
+    foreach ($name in $byName.Keys) {
+        $cmd=$byName[$name]
+        if ($cmd -isnot [System.Management.Automation.FunctionInfo]) { continue }
+        try {
+            $definition=Get-PshlFunctionDefinitionKey -Command $cmd
+            if (!$definition) { continue }
+            $cached=$MetadataCache[$name]
+            if ($cached -and $cached.Kind -eq 'function' -and $cached.Definition -ceq $definition -and $cached.CommonKey -ceq $commonKey) {
+                $metadata[$name]=$cached.Rows; continue
+            }
+            $rows=[string[]]@(Get-PshlFunctionParameterRows -Command $cmd -CommonRows $commonRows -ShouldProcessRows $shouldProcessRows)
+            if ($rows.Count) {
+                $metadata[$name]=$rows
+                $MetadataCache[$name]=@{Kind='function';Definition=$definition;CommonKey=$commonKey;Rows=$rows}
+            }
+        } catch { continue }
+    }
+    foreach ($name in @($MetadataCache.Keys)) { if (!$metadata.ContainsKey($name)) { $MetadataCache.Remove($name) } }
+    foreach ($name in $metadata.Keys) { foreach ($row in $metadata[$name]) { "$name|$row" } }
+    # Alias chains inherit completeness along with spellings; duplicates/cycles fail open.
     foreach ($name in $byName.Keys) {
         if ($byName[$name] -isnot [System.Management.Automation.AliasInfo]) { continue }
         $visited = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
@@ -94,9 +232,7 @@ function global:Get-PshlStaticParameterSpecs {
             if (!$visited.Add($target)) { $target = $null; break }
             $target = $byName[$target].Definition
         }
-        if ($target -and $metadata.ContainsKey($target)) {
-            foreach ($row in $metadata[$target]) { "$name|$row" }
-        }
+        if ($target -and $metadata.ContainsKey($target)) { foreach ($row in $metadata[$target]) { "$name|$row" } }
     }
 }
 
@@ -111,11 +247,11 @@ function global:Get-PshlCacheInventory {
         $names.Add($name)
         $detail = "$name|$kind|$($cmd.ModuleName)"
         if ($cmd -is [System.Management.Automation.AliasInfo]) { $detail += "|$($cmd.Definition)" }
-        elseif ($cmd -is [System.Management.Automation.FunctionInfo] -and $name -ieq 'mkdir') { $detail += "|$($cmd.Definition)" }
+        elseif ($cmd -is [System.Management.Automation.FunctionInfo]) { $definition=[Microsoft.PowerShell.PSConsoleReadLine]::GetSemanticFunctionDefinitionId($cmd.ScriptBlock.Ast); $detail += "|$definition" }
         elseif ($cmd -is [System.Management.Automation.CmdletInfo]) { $detail += "|$($cmd.ImplementingType.AssemblyQualifiedName)|$($cmd.Module.Path)" }
-        $details.Add($detail)
+        $details.Add("$($detail.Length):$detail")
     }
-    foreach ($module in @(Microsoft.PowerShell.Core\Get-Module -All)) { $details.Add("module|$($module.Name)|$($module.Version)|$($module.Path)") }
+    foreach ($module in @(Microsoft.PowerShell.Core\Get-Module -All)) { $detail="module|$($module.Name)|$($module.Version)|$($module.Path)"; $details.Add("$($detail.Length):$detail") }
     $names.Sort([StringComparer]::Ordinal)
     $details.Sort([StringComparer]::Ordinal)
     @{ Commands=$commands; NamesKey=[string]::Join("`n",$names.ToArray()); MetadataKey=[string]::Join("`n",$details.ToArray()) }
@@ -470,6 +606,7 @@ function global:Update-PshlCache {
 function global:Get-PshlCacheStatus {
     param([Parameter(Mandatory=$true)][hashtable]$State)
     $type = [Microsoft.PowerShell.PSConsoleReadLine]
+    $partial=$type::SemanticPartialParameterCommandCount()
     [pscustomobject][ordered]@{
         commandNames=$type::SemanticCommandCount(); parameterCommandNames=$type::SemanticParameterCommandCount()
         asyncDiscovery=$State.AsyncDiscovery; catalogReady=$State.CatalogReady; workerPending=($null -ne $State.Worker)
@@ -477,7 +614,7 @@ function global:Get-PshlCacheStatus {
         workerTimeouts=$State.WorkerTimeouts; workerCancels=$State.WorkerCancels; lastWorkerPhase=$State.LastWorkerPhase; retryAfterUtc=$State.RetryAfterUtc
         namePublications=$State.NamePublications; lastInventoryMs=[math]::Round($State.LastInventoryMs,3)
         lastNativeMs=[math]::Round($State.LastNativeMs,3); lastModuleMs=[math]::Round($State.LastModuleMs,3)
-        metadataRows=$State.MetadataRows; memoizedCmdlets=$State.Memo.Count; skipped=$State.FastSkips; checks=$State.Checks
+        metadataRows=$State.MetadataRows; partialParameterCommandNames=$partial; completeParameterCommandNames=($type::SemanticParameterCommandCount()-$partial); memoizedCmdlets=@($State.Memo.Values | Where-Object { $_.Kind -ne 'function' }).Count; memoizedFunctions=@($State.Memo.Values | Where-Object { $_.Kind -eq 'function' }).Count; skipped=$State.FastSkips; checks=$State.Checks
         unchangedChecks=$State.Hits; fullRefreshes=$State.FullRefreshes; metadataRefreshes=$State.MetadataRefreshes; failures=$State.Failures
         lastReason=$State.LastReason; lastError=$State.LastError; lastCheckMs=[math]::Round($State.LastCheckMs,3)
         lastFullMs=[math]::Round($State.LastFullMs,3); lastMetadataMs=[math]::Round($State.LastMetadataMs,3)

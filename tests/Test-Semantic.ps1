@@ -130,7 +130,7 @@ try {
         Assert-Equal ($specs -contains 'Get-Service|Name|Name|formal') $true 'discovery beyond old allowlist'
         Assert-Equal ($specs -contains 'pshltestalias|Name|Name|formal') $true 'alias discovered'
         Assert-Equal ($specs -contains 'pshltestchain|Name|Name|formal') $true 'alias chain discovered'
-        Assert-Equal (@($specs -like 'pshltestdynamic|*').Count) 0 'dynamic alias excluded'
+        Assert-Equal ($specs -contains 'pshltestdynamic|!partial') $true 'dynamic alias marked partial'
         $null=$type::SetSemanticParameterNames($specs)
         Test-ParameterColor 'pshltestalias -NoSuchParameter' '-NoSuchParameter' $errorColor
         Test-ParameterColor 'pshltestchain -Name' '-Name' $parameterColor
