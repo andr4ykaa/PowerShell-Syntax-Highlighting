@@ -16,6 +16,8 @@ try {
     Assert-True ($blocked -and !(Test-Path -LiteralPath $root)) 'bad checksum rejected before installation'
     & $installer -Root $root
     Assert-True (Test-Path -LiteralPath (Join-Path $root 'Start.ps1') -PathType Leaf) 'launcher installed'
+    Assert-True (Test-Path -LiteralPath (Join-Path $root 'Enable.ps1') -PathType Leaf) 'profile activation installed'
+    Assert-True (Test-Path -LiteralPath (Join-Path $root 'ModulePath.ps1') -PathType Leaf) 'module path helper installed'
     Assert-True (Test-Path -LiteralPath (Join-Path $root 'modules\PSReadLine\Microsoft.PowerShell.PSReadLine.dll') -PathType Leaf) 'module installed'
     Assert-True (Test-Path -LiteralPath (Join-Path $root 'modules\PSReadLine\SemanticSettings.ps1') -PathType Leaf) 'settings helper installed'
     Assert-True (Test-Path -LiteralPath (Join-Path $root 'modules\PSReadLine\DiscoveryWorker.ps1') -PathType Leaf) 'discovery worker installed'

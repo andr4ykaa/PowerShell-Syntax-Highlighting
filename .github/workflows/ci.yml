@@ -44,6 +44,14 @@ jobs:
         timeout-minutes: 3
         shell: pwsh
         run: .\tests\Test-MetadataCoverage.ps1 -Root "$env:RUNNER_TEMP\pshl-ci"
+      - name: Profile integration (Windows PowerShell 5.1)
+        timeout-minutes: 3
+        shell: powershell
+        run: .\tests\Test-ProfileIntegration.ps1 -Root "$env:RUNNER_TEMP\pshl-ci" -RunLauncherProbe
+      - name: Profile integration (PowerShell 7)
+        timeout-minutes: 3
+        shell: pwsh
+        run: .\tests\Test-ProfileIntegration.ps1 -Root "$env:RUNNER_TEMP\pshl-ci" -RunLauncherProbe
       - name: Real discovery integration (Windows PowerShell 5.1)
         timeout-minutes: 4
         shell: powershell

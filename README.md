@@ -2,7 +2,7 @@
 
 [![Build and tests](https://github.com/andr4ykaa/PowerShell-Syntax-Highlighting/actions/workflows/ci.yml/badge.svg)](https://github.com/andr4ykaa/PowerShell-Syntax-Highlighting/actions/workflows/ci.yml) [![VirusTotal](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fandr4ykaa%2FPowerShell-Syntax-Highlighting%2Fbadges%2Fvirustotal.json)](https://github.com/andr4ykaa/PowerShell-Syntax-Highlighting/blob/badges/virustotal.md) [![PowerShell](https://img.shields.io/badge/PowerShell-5.1%20%7C%207.3%2B-5391FE?logo=powershell&logoColor=white)](https://learn.microsoft.com/powershell/) [![License](https://img.shields.io/badge/License-BSD--2--Clause-blue)](LICENSE) [![Release](https://img.shields.io/github/v/release/andr4ykaa/PowerShell-Syntax-Highlighting?include_prereleases)](https://github.com/andr4ykaa/PowerShell-Syntax-Highlighting/releases)
 
-**Latest published release: v0.4.0-alpha. V0.5.4.1 discovery hardening is under development.**
+**Latest published release: v0.4.0-alpha. V0.5.7 profile integration is under development.**
 
 Zsh-style command validation for Windows PowerShell. A small source patch for PSReadLine that highlights unknown command names in red while you type, before pressing Enter.
 
@@ -18,7 +18,7 @@ Get-Process              # known cmdlet: green
 - Detects simple names of cmdlets, aliases, functions and external applications discovered by PowerShell.
 - Preserves PSReadLine's normal syntax highlighting, completion and history predictions.
 - Checks imported command and alias changes between commands (every 15 seconds by default), with a separate 120-second full-discovery interval and manual refresh.
-- Isolated build and launcher: does not replace the installed PSReadLine or edit your existing profile.
+- Isolated build and launcher, plus opt-in native profile startup: neither replaces the system PSReadLine nor edits your existing profile.
 
 ## Install from a release (v0.4 package format)
 
@@ -145,3 +145,22 @@ The metadata snapshot now distinguishes complete and partial records. A complete
 Imported dynamic cmdlets and non-stock compiled cmdlets are inspected using reflection `CustomAttributeData` for declared parameters and literal aliases, without accessing their `Parameters` property. The existing complete path for trusted static built-ins is retained (restricted by module, assembly name and engine/GAC location). This location check is a heuristic, not a sandbox or trust boundary. The edition-specific common parameter spellings are taken from a complete imported `Get-Process` record; if unavailable, function coverage remains conservative. Functions/filters are inspected via their existing AST. Simple explicit `CmdletBinding()` functions with supported literal attributes and types can be complete; ordinary functions, dynamicparam blocks, unsupported attributes, unsupported binding options and header-style signatures stay partial. Literal Mandatory, Position, ParameterSetName, pipeline flags, HelpMessage, ValidateSet and ValidateNotNull/OrEmpty are supported. Literal SupportsShouldProcess uses trusted edition-specific WhatIf/Confirm rows when available. Short built-in attribute names are treated syntactically; this is not full type or binder resolution. Imported script-module functions use the same policy. No additional module imports are requested by metadata collection. Alias chains inherit the target's completeness, while duplicate/shadowed names remain excluded. Function inventory and memo keys use process-local weakly keyed AST identities, rather than copying function source. Memo entries are pruned on removal/redefinition. Updates remain periodic, not immediate for arbitrary mutations.
 
 `Get-SemanticCacheStatus` reports `partialParameterCommandNames`, `completeParameterCommandNames`, `memoizedCmdlets`, and `memoizedFunctions`. `parameterCommandNames` includes partial records and aliases; `metadataRows` includes completeness markers. These counts do not represent fully validated unique commands. Known dynamic provider-specific parameters are not enumerated; neither `DynamicParam` nor `GetDynamicParameters()` is called to obtain them. Third-party compiled commands remain partial until their completeness can be established safely. Available-but-unimported module metadata and wildcard-export completeness remain unresolved. No changes to the worker or IPC in this candidate. Metadata refresh remains synchronous and needs full-environment performance measurements, particularly with large imported modules.
+
+
+## V0.5.7: opt-in profile integration (development)
+
+The original isolated `Start.ps1` mode remains the default. To run the same PowerShell edition with its normal profiles and your existing prompt, history and key handlers:
+
+```powershell
+& "$env:LOCALAPPDATA\PowerShell-Syntax-Highlighting\Start.ps1" -UseProfile
+```
+
+For a development build, use `& "$root\Start.ps1" -UseProfile`. Use `-UseProfile -PreserveColors` to keep the profile's Command/Error/Parameter colors; otherwise only these three colors are applied from the PSHL settings. The ambiguous-parameter color is a PSHL-specific setting. History, prediction settings, key bindings and the prompt are not replaced in profile mode.
+
+Core uses a temporary default session configuration that imports the exact staged PSReadLine manifest before ConsoleHost executes the usual profiles. Desktop relies on normal startup discovery with the patched module directory first in a deduplicated process-local PSModulePath. If a different assembly is loaded, activation refuses instead of using Remove-Module or forcing a CLR replacement. Profiles that explicitly import a different PSReadLine can therefore be incompatible. The parent environment is restored when the child exits. No persistent environment or profile files are modified. The input-boundary hook runs once before ReadLine, after the original last-command status has been captured, and does not wrap `prompt`.
+
+`Enable.ps1` is an explicit attach entry point, invoked with `&`, for a ConsoleHost session in which the patched assembly is already loaded or PSReadLine has not yet been loaded. Without `-ApplyColors` it preserves all existing semantic token colors. It is idempotent while active. `Disable-SemanticHighlighting` stops the discovery worker, clears snapshots, unregisters the owned exit event, and restores only applied colors that have not subsequently been changed by the user. It leaves the loaded patched module and owned helper functions available for reactivation; restart to return to the stock DLL. It does not roll back arbitrary profile side effects.
+
+**Do not place Start.ps1 in $PROFILE** (it starts a new process and could recurse). A plain `pwsh`/`powershell` commonly loads PSReadLine before the profile, so appending Enable.ps1 to $PROFILE is not a universal installation mechanism. Configure a separate Windows Terminal entry to use the profile-aware launcher instead, e.g. `pwsh.exe -NoProfile -File "C:\path\to\Start.ps1" -UseProfile`. The outer launcher skips its own profiles; the child uses normal profile startup.
+
+For a direct Core terminal entry without the outer launcher, you may create a dedicated configuration file yourself with `New-PSSessionConfigurationFile -SessionType Default -ModulesToImport ([string[]]@($manifest)) -Path $config` (using the absolute installed manifest and a new path). Launch `pwsh.exe -ConfigurationFile "C:\path\to\ProfileStartup.pssc" -NoExit -Command "& 'C:\path\to\Enable.ps1' -ApplyColors"`. The configuration is yours to manage and must reference the installed files; it is not created by the installer. This direct launch and profile-specific import behavior require Windows acceptance testing. The V0.5.7 package adds Enable.ps1 and ModulePath.ps1; use matching installer and archive versions.

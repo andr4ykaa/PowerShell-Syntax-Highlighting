@@ -127,6 +127,15 @@ namespace Microsoft.PowerShell
             return snapshot.Count;
         }
 
+        // Disabling profile integration restores syntax-only classification without
+        // attempting to unload the process-wide PSReadLine assembly.
+        public static void ClearSemanticSnapshots()
+        {
+            _semanticSnapshotV2 = null;
+            _semanticParameterNames = null;
+            _semanticScopeAliases = null;
+        }
+
         public static int SemanticCommandCount()
         {
             var snapshot = _semanticSnapshotV2;
@@ -142,6 +151,7 @@ namespace Microsoft.PowerShell
         private string GetSemanticCommandColor(Token token)
         {
             var snapshot = _semanticSnapshotV2;
+            if (snapshot == null) return _options._commandColor;
             string name = token == null ? null : token.Text;
             if (token != null && _semanticUncertainCommandOffsets != null &&
                 _semanticUncertainCommandOffsets.Contains(token.Extent.StartOffset))
@@ -629,6 +639,7 @@ namespace Microsoft.PowerShell
         }
         private string GetSemanticParameterColor(Token token)
         {
+            if (_semanticParameterNames == null) return _options._parameterColor;
             if (IsUnknownSnapshotParameter(token)) return _options._errorColor;
             if (token != null && token.Kind == TokenKind.Parameter && _semanticAmbiguousParameterOffsets != null &&
                 _semanticAmbiguousParameterOffsets.Contains(token.Extent.StartOffset)) return _semanticAmbiguousColor;
