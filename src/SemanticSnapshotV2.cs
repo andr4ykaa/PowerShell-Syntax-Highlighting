@@ -98,7 +98,7 @@ namespace Microsoft.PowerShell
             public CommandSnapshot(HashSet<string> names, bool complete) { Names = names; Complete = complete; }
         }
         private static volatile CommandSnapshot _semanticSnapshotV2;
-        private static readonly Regex SemanticNameV2 = new Regex(@"^[\p{L}\p{N}_][\p{L}\p{N}_.-]*$", RegexOptions.CultureInvariant);
+        private static readonly Regex SemanticNameV2 = new Regex(@"^[\p{L}\p{N}_][\p{L}\p{N}_.+-]*$", RegexOptions.CultureInvariant);
 
         public static int SetSemanticCommandNames(string[] names)
         {

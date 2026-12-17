@@ -39,12 +39,20 @@ try {
     }
     Assert-Equal ([string](Get-Module PSReadLine).Version) '2.4.5' 'module version'
     $env:PATHEXT='.COM;.EXE;.BAT;.CMD'
-    $null=$type::SetSemanticCommandNames([string[]]@('Get-Process','get-process','whoami.exe','ls','Select-Object','test-function','bad name'))
-    Assert-Equal ($type::SemanticCommandCount()) 6 'unique names and executable stem'
+    $null=$type::SetSemanticCommandNames([string[]]@('Get-Process','get-process','whoami.exe','ls','Select-Object','test-function','bad name','g++','G++','g++.exe','c++'))
+    Assert-Equal ($type::SemanticCommandCount()) 9 'unique names and executable stems'
     Assert-Equal ($type::IsSemanticCommandKnown('WHOAMI')) $true 'case-insensitive executable stem'
+    Assert-Equal ($type::IsSemanticCommandKnown('G++')) $true 'case-insensitive plus command lookup'
+    Assert-Equal ($type::IsSemanticCommandKnown('g++.exe')) $true 'plus executable name retained'
+    Assert-Equal ($type::IsSemanticCommandKnown('c++')) $true 'plus command name retained'
     Assert-Equal ($type::IsSemanticCommandKnown('bad name')) $false 'reject unsupported name'
     Test-Token 'whoami' 'whoami' $false
     Test-Token 'whoamiaaaaa' 'whoamiaaaaa' $true
+    Test-Token 'g++' 'g++' $false
+    Test-Token 'G++' 'G++' $false
+    Test-Token 'g++.exe' 'g++.exe' $false
+    Test-Token 'c++' 'c++' $false
+    Test-Token 'g++abracadabra918273' 'g++abracadabra918273' $true
     Test-Token 'Get-Process' 'Get-Process' $false
     Test-Token 'ls' 'ls' $false
     Test-Token 'test-function' 'test-function' $false
@@ -53,6 +61,11 @@ try {
     Test-Token '.\example.ps1' '.\example.ps1' $false
     Test-RenderColor 'whoami' 'whoami' $commandColor
     Test-RenderColor 'whoamiaaaaa' 'whoamiaaaaa' $errorColor
+    Test-RenderColor 'g++' 'g++' $commandColor
+    Test-RenderColor 'g++.exe' 'g++.exe' $commandColor
+    Test-RenderColor 'c++' 'c++' $commandColor
+    Test-RenderColor 'g++abracadabra918273' 'g++abracadabra918273' $errorColor
+    Test-RenderColor '.\g++' '.\g++' $commandColor
     Test-RenderColor 'Get-Process | zznotacommand918273' 'zznotacommand918273' $errorColor
     Test-RenderColor '.\example.ps1' '.\example.ps1' $commandColor
     $null=$type::SetSemanticCommandNames([string[]]@('new-function'))
