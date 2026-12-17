@@ -108,6 +108,8 @@ Test-Colors 'Get-Process -Bad; ForEach-Object { Get-Process -Bad }' '-Bad' @($re
 Test-Colors '$s = { Get-Process -Bad }' '-Bad' @($normal)
 Test-Colors '$s = { Get-Process -Bad }' 'Get-Process' @($green) -Command
 Test-Colors '$s = { pshlunknown918273 }' 'pshlunknown918273' @($neutral) -Command
+Test-Colors '$s = { g++abracadabra918273 }' 'g++abracadabra918273' @($neutral) -Command
+Test-Colors '& $command; g++abracadabra918273' 'g++abracadabra918273' @($neutral) -Command
 Test-Colors 'function Get-Process { param($Bad) }; Get-Process -Bad' '-Bad' @($normal)
 Test-Colors 'function pshlnewfunction { }; pshlnewfunction' 'pshlnewfunction' @($neutral) -Command
 Test-Colors 'Get-Process -Bad; function Get-Process {}' '-Bad' @($normal)

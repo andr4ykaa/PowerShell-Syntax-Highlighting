@@ -143,7 +143,7 @@ function global:Get-PshlStaticParameterSpecs {
     if ($null -eq $MetadataCache) { $MetadataCache = @{} }
     $byName = @{}
     foreach ($cmd in $commands) {
-        if ($cmd.Name -notmatch '^[\p{L}\p{N}_][\p{L}\p{N}_.-]*$') { continue }
+        if ($cmd.Name -notmatch '^[\p{L}\p{N}_][\p{L}\p{N}_.+-]*$') { continue }
         if ($byName.ContainsKey($cmd.Name)) { $byName[$cmd.Name] = $null }
         else { $byName[$cmd.Name] = $cmd }
     }

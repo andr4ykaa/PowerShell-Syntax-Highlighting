@@ -38,15 +38,21 @@ try {
     Invoke-Discovery $state 'initial'
     Assert-Equal ($type::IsSemanticCommandKnown('Get-Process')) $true 'real cmdlet present'
     Assert-Equal ($type::IsSemanticCommandKnown('pshlpathprobe918273')) $false 'external probe initially absent'
+    Assert-Equal ($type::IsSemanticCommandKnown('g++')) $false 'plus command initially absent'
     $probe = Join-Path $probeDir 'pshlpathprobe918273.cmd'
+    $plusProbe = Join-Path $probeDir 'g++.cmd'
     [IO.File]::WriteAllText($probe,'@exit /b 0')
+    [IO.File]::WriteAllText($plusProbe,'@exit /b 0')
     $state.LastFullUtc = [datetime]::UtcNow.AddSeconds(-121)
     Invoke-Discovery $state 'file added'
     Assert-Equal ($type::IsSemanticCommandKnown('pshlpathprobe918273')) $true 'periodic scan discovers new executable'
+    Assert-Equal ($type::IsSemanticCommandKnown('g++')) $true 'periodic scan discovers plus executable'
     [IO.File]::Delete($probe)
+    [IO.File]::Delete($plusProbe)
     $state.LastFullUtc = [datetime]::UtcNow.AddSeconds(-121)
     Invoke-Discovery $state 'file removed'
     Assert-Equal ($type::IsSemanticCommandKnown('pshlpathprobe918273')) $false 'periodic scan removes missing executable'
+    Assert-Equal ($type::IsSemanticCommandKnown('g++')) $false 'periodic scan removes plus executable'
     Assert-Equal $state.FullRefreshes 3 'exactly three real scans'
     Assert-Equal $state.Failures 0 'real discovery failures'
     Write-Host "$script:passed discovery checks passed"

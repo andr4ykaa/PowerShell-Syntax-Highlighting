@@ -55,6 +55,7 @@ try {
     $a=Join-Path $dir 'a'; $b=Join-Path $dir 'b'
     $null=[IO.Directory]::CreateDirectory($a); $null=[IO.Directory]::CreateDirectory($b)
     [IO.File]::WriteAllText((Join-Path $a 'pshlasyncfirst918273.cmd'),'@exit /b 0')
+    [IO.File]::WriteAllText((Join-Path $a 'g++.cmd'),'@exit /b 0')
     [IO.File]::WriteAllText((Join-Path $b 'pshlasyncsecond918273.cmd'),'@exit /b 0')
     # A real, isolated module catalog. Avoid the runner's large installed-module inventory.
     $moduleRoot=Join-Path $dir 'modules'; $probeName='PshlAsyncProbe918273'
@@ -70,11 +71,13 @@ try {
     Assert-Equal $state.WorkerStarts 1 'initial worker scheduled'
     Assert-Equal $state.CatalogReady $false 'initial publication deferred'
     Assert-Equal ($type::IsSemanticCommandKnown('Get-Process')) $true 'main command present before complete catalog'
+    Assert-Equal ($type::IsSemanticCommandKnown('g++')) $false 'plus command absent before discovery'
     Assert-Equal (Get-CommandTokenColor 'Get-Process') ($type::GetOptions().CommandColor) 'known command colored before completion'
     Assert-Equal (Get-CommandTokenColor 'pshlunknown918273') ($type::GetOptions().DefaultTokenColor) 'unknown stays neutral before completion'
     Assert-Equal ($type::IsSemanticCommandKnown('pshlunknown918273')) $false 'syntax fallback does not mark unknown as known'
     Complete-Catalog $state
     Assert-Equal ($type::IsSemanticCommandKnown('pshlasyncfirst918273')) $true 'external command discovered'
+    Assert-Equal ($type::IsSemanticCommandKnown('g++')) $true 'plus executable discovered asynchronously'
     Assert-Equal ($type::IsSemanticCommandKnown('pshlasyncscript918273.ps1')) $true 'external PowerShell script discovered'
     Assert-Equal ($type::IsSemanticCommandKnown('Get-PshlAsyncProbe918273')) $true 'available module export discovered'
     Assert-Equal ([IO.File]::Exists($marker)) $false 'module not imported during discovery'
@@ -111,6 +114,7 @@ try {
     $null=Update-PshlCache -State $state -CheckNow
     Assert-Equal ($state.WorkerDiscards -ge 1) $true 'superseded worker discarded'
     Assert-Equal ($type::IsSemanticCommandKnown('pshlasyncfirst918273')) $false 'old PATH snapshot invalidated'
+    Assert-Equal ($type::IsSemanticCommandKnown('g++')) $false 'plus command invalidated with old PATH'
     Assert-Equal ($type::IsSemanticCommandKnown('Get-Process')) $true 'PATH invalidation keeps main commands'
     Assert-Equal (Get-CommandTokenColor 'pshlunknown918273') ($type::GetOptions().DefaultTokenColor) 'PATH invalidation keeps misses neutral'
     Complete-Catalog $state
